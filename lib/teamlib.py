@@ -506,6 +506,10 @@ def desired_config(team, projects, live, mirror=True):
         # Agents must not write their own rules: the Skill Workshop saved and updated skills by itself.
         "skills": {"workshop": {"autonomous": {"mode": "off"}}, "load": {"extraDirs": [str(vendor_root(team))]}},
         "mcp": {"servers": mcp_servers(team)},
+        # No automatic session resets (2026-11-28). OpenClaw's idle or daily rollover of a session kills every task that
+        # session started (get-reply initSessionState -> stopSessionResetSubagents), and 23% of tasks are started from a
+        # topic or the owner's chat. "none" is OpenClaw's default: the CLI's compaction bounds the context instead.
+        "session": {"reset": {"mode": "none"}, "resetByType": {"group": {"mode": "none"}}},
         # The Claude CLI compacts a session at its model's context budget. Sonnet 5.5 had no entry, so it got 1,000,000 and
         # a long task never compacted (2026-11-14: 1.05B tokens a day, 95% re-reading context; 16% in turns past these
         # windows). Every model the team runs is listed here.

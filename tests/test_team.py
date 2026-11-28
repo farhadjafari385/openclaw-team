@@ -106,6 +106,9 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("anthropic/claude-opus-5-5", guard["spawn"]["allowedModels"])  # owner: never downgrade to save tokens
         self.assertEqual(e["coordinator"]["model"]["primary"], "anthropic/claude-opus-5-5")  # owner: never downgrade to save tokens
         self.assertEqual(e["coordinator"]["thinkingDefault"], "low")   # owner 2026-11-28: lower effort
+        # no automatic session reset: OpenClaw's rollover kills the session's running tasks (2026-11-28)
+        self.assertEqual(d["session"]["reset"], {"mode": "none"})
+        self.assertEqual(d["session"]["resetByType"]["group"], {"mode": "none"})
         self.assertEqual(e["devops"]["model"]["fallbacks"], [])
         g = d["plugins"]["entries"]["token-guard"]["config"]
         self.assertEqual(g["mirror"]["botTokenFiles"], {"coordinator": "/s/orc", "devops": "/s/dev"})
