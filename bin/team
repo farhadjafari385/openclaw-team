@@ -58,6 +58,7 @@ def main(argv=None):
     pc.add_argument("--points", type=float, help="allow: how many more points of the weekly limit the team may use today")
     pc.add_argument("--reason", help="allow: why it is needed (posted to the owner)")
     pc.add_argument("--no-start", action="store_true", help="allow: do not start the gateway")
+    pc.add_argument("--week-now", type=float, help="allow: the weekly %% used now, when this host cannot read it (its Claude login renews only with a Claude run)")
     args = p.parse_args(argv)
     {"render": teamlib.cmd_render, "apply": teamlib.cmd_apply, "verify": teamlib.cmd_verify, "drift": teamlib.cmd_drift,
      "report": teamlib.cmd_report, "reset": teamlib.cmd_reset, "gc": teamlib.cmd_gc, "disk": teamlib.cmd_disk, "graphs": teamlib.cmd_graphs, "heal": teamlib.cmd_heal, "leaks": teamlib.cmd_leaks, "notify": teamlib.cmd_notify, "watch": teamlib.cmd_watch, "usage": teamlib.cmd_usage, "pace": teamlib.cmd_pace}[args.cmd](args)

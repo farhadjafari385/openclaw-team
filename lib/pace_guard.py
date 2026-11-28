@@ -88,8 +88,16 @@ def base_for_day(samples, start, wstart=None):
     day's start on is the base. A day that begins with the weekly reset starts at 0."""
     if wstart is not None and abs(wstart - start) <= 1800:
         return 0.0
-    vals = [s[1] for s in samples if s[0] >= start - 600 and s[1] is not None]
-    return float(min(vals)) if vals else None
+    near = [s[1] for s in samples if start - 600 <= s[0] <= start + 1800 and s[1] is not None]
+    if near:
+        return float(min(near))
+    # No reading around the day's start (the guard was blind: a team down overnight lets the login expire). The last
+    # reading before the day counts the gap as today's use: stricter, never laxer.
+    before = [s for s in samples if start - 36 * 3600 <= s[0] < start - 600 and s[1] is not None]
+    if before:
+        return float(before[-1][1])
+    after = [s[1] for s in samples if s[0] > start + 1800 and s[1] is not None]
+    return float(min(after)) if after else None
 
 
 def rate_per_hour(samples, now, window_min, min_span_min, min_points=0):
@@ -419,7 +427,7 @@ def run_once(cfg, deps, now=None, dry=False, log=print):
     return level, decision
 
 
-def allow(points, reason, deps, cfg, now=None, start_gateway=True, who="owner", log=print):
+def allow(points, reason, deps, cfg, now=None, start_gateway=True, who="owner", log=print, week_now=None):
     """The owner's permission: the team may use `points` more today (up to used-now + points), with the reason."""
     now = now or time.time()
     if not points or points <= 0:
@@ -429,12 +437,17 @@ def allow(points, reason, deps, cfg, now=None, start_gateway=True, who="owner", 
     state = load_state(deps.state_path)
     try:
         usage = deps.read_usage()
-    except Exception as e:  # noqa: BLE001 - fall back to the last good reading, at most 6 hours old
+    except Exception as e:  # noqa: BLE001 - the owner's own reading, else the last good one (at most 6 hours old)
         last = next((s for s in reversed(state.get("samples", [])) if s[1] is not None and s[0] >= now - 6 * 3600), None)
-        if not last:
-            raise SystemExit(f"team pace allow: cannot read the usage now ({str(e)[:120]}) and there is no reading from the last 6 hours; nothing changed")
-        usage = {"week": float(last[1]), "five": last[2], "resets_at": None}
-        log(f"team pace allow: usage unreadable now ({str(e)[:80]}); using the reading from {fmt_utc(last[0])}")
+        if week_now is not None:
+            usage = {"week": float(week_now), "five": None, "resets_at": None}
+            log(f"team pace allow: usage unreadable here ({str(e)[:80]}); using the given weekly reading {float(week_now):g}%")
+        elif last:
+            usage = {"week": float(last[1]), "five": last[2], "resets_at": None}
+            log(f"team pace allow: usage unreadable now ({str(e)[:80]}); using the reading from {fmt_utc(last[0])}")
+        else:
+            raise SystemExit(f"team pace allow: cannot read the usage here ({str(e)[:120]}) and there is no recent reading. "
+                             "Give the weekly % shown on claude.ai or by Claude on the laptop: --week-now N. Nothing changed.")
     start = day_start(now, int(cfg["day_start_hour_utc"]))
     day = state.get("day") or {}
     if day.get("start") != start:
@@ -479,7 +492,7 @@ def cmd(args, team, notify):
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         with open(str(STATE) + ".lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)   # waits for a timer run in flight, so it cannot write back stale state
-            return allow(args.points, args.reason, deps, cfg, start_gateway=not args.no_start)
+            return allow(args.points, args.reason, deps, cfg, start_gateway=not args.no_start, week_now=args.week_now)
     if not cfg["enabled"]:
         print("team pace: disabled in team.toml [pace_guard]")
         return None

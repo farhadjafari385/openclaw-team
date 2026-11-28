@@ -73,6 +73,9 @@ class PureParts(unittest.TestCase):
         samples = [[utc(1, 55, day=29), 17.0], [utc(2, 5, day=29), 18.0], [utc(5, day=29), 22.0]]
         self.assertEqual(pg.base_for_day(samples, utc(2, day=29), pg.week_start(RESETS)), 17.0)
         self.assertIsNone(pg.base_for_day([], utc(2, day=29), None))
+        # blind around 02:00: the last reading before the day, so the gap counts as today's (stricter)
+        gap = [[utc(22, day=28), 30.0], [utc(11, day=29), 35.0]]
+        self.assertEqual(pg.base_for_day(gap, utc(2, day=29), pg.week_start(RESETS)), 30.0)
 
     def test_rate_needs_a_long_enough_span(self):
         self.assertIsNone(pg.rate_per_hour([[utc(10), 5.0], [utc(10, 20), 6.0]], utc(10, 20), 60, 40))
@@ -245,6 +248,14 @@ class Runs(unittest.TestCase):
         self.assertEqual(d["used"], 5.0)
         deps.usage = {"week": 12.0, "five": 10, "resets_at": "2026-12-06T02:00:00+00:00"}
         self.assertEqual(pg.run_once(CFG, deps, now=utc(9, day=29), log=quiet)[0], "stop")
+
+    def test_allow_with_no_reading_at_all_needs_the_owners_week_now(self):
+        deps = FakeDeps(self.tmp, RuntimeError("the Claude login token has expired"))
+        with self.assertRaises(SystemExit) as e:
+            pg.allow(2, "trial of the fixes, owner said go", deps, CFG, now=utc(15, 50), log=quiet)
+        self.assertIn("--week-now", str(e.exception))
+        until = pg.allow(2, "trial of the fixes, owner said go", deps, CFG, now=utc(15, 50), log=quiet, week_now=19)
+        self.assertEqual(until, 21.0)   # today began at the weekly reset: base 0
 
     def test_allow_works_from_the_last_reading_when_the_usage_cannot_be_read(self):
         deps = FakeDeps(self.tmp, usage(18))
