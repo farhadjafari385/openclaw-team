@@ -249,6 +249,18 @@ class Runs(unittest.TestCase):
         deps.usage = {"week": 12.0, "five": 10, "resets_at": "2026-12-06T02:00:00+00:00"}
         self.assertEqual(pg.run_once(CFG, deps, now=utc(9, day=29), log=quiet)[0], "stop")
 
+    def test_resume_lifts_a_stop_without_extra_points(self):
+        deps = FakeDeps(self.tmp, usage(18))
+        pg.run_once(CFG, deps, now=utc(15), log=quiet)            # today: over the limit, stopped
+        deps.events.clear()
+        pg.resume(deps, CFG, now=utc(2, 10, day=29), log=quiet)   # next day, the owner says go
+        self.assertFalse(deps.stop_path.exists())
+        self.assertEqual([e[0] for e in deps.events], ["start_gateway", "notify"])
+        deps.usage = usage(19)                                     # the first reading of the new day is its base
+        self.assertEqual(pg.run_once(CFG, deps, now=utc(2, 15, day=29), log=quiet)[0], "ok")
+        deps.usage = usage(19 + 9)
+        self.assertEqual(pg.run_once(CFG, deps, now=utc(9, day=29), log=quiet)[0], "stop")   # the normal 9-point stop
+
     def test_allow_with_no_reading_at_all_needs_the_owners_week_now(self):
         deps = FakeDeps(self.tmp, RuntimeError("the Claude login token has expired"))
         with self.assertRaises(SystemExit) as e:

@@ -474,6 +474,24 @@ def allow(points, reason, deps, cfg, now=None, start_gateway=True, who="owner", 
     return until
 
 
+def resume(deps, cfg, now=None, log=print, start_gateway=True):
+    """The owner's go after a stop, with no extra points: today's limits stay as they are (on a new day, the full 14)."""
+    now = now or time.time()
+    state = load_state(deps.state_path)
+    state.update({"stopped": None, "level": "ok", "below_runs": 0})
+    write_json(deps.state_path, state)
+    for p in (deps.stop_path, deps.hold_path):
+        try:
+            p.unlink()
+        except FileNotFoundError:
+            pass
+    started = deps.start_gateway() if start_gateway and not deps.gateway_active() else None
+    deps.notify("▶️ The owner lifted the budget stop (no extra points): the team starts again within today's limits "
+                "(warn 5, hold 7, stop 9 of 14 points).", int(cfg["topic"]) or None)
+    log(f"team pace: resumed by the owner; gateway start: {started}. If today's numbers are over the limits, the next run stops it again.")
+    return started
+
+
 def status(cfg, deps, log=print):
     state = load_state(deps.state_path)
     d = state.get("last_decision") or {}
@@ -488,6 +506,11 @@ def cmd(args, team, notify):
     deps = Deps(team, notify)
     if args.action == "status":
         return status(cfg, deps)
+    if args.action == "resume":
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        with open(str(STATE) + ".lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return resume(deps, cfg, start_gateway=not args.no_start)
     if args.action == "allow":
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         with open(str(STATE) + ".lock", "w") as lock:

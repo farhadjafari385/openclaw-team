@@ -16,7 +16,7 @@
                                    agent) and alarms to Telegram; code only, no AI (10-minute timer, report at :02)
   team disk [--dry-run]            remove task leftovers (browser profiles, idle worktrees, /tmp copies, test
                                    containers) and warn in Telegram before the disk fills (30-minute timer)
-  team pace [status|allow]         daily budget guard (5-minute timer, no AI): warn, hold new tasks, stop the team
+  team pace [status|allow|resume]  daily budget guard (5-minute timer, no AI): warn, hold new tasks, stop the team
                                    well before 14 points of the weekly limit a day; `allow --points N --reason ".."`
                                    is the owner's permission for more (agents are refused)
   team reset --yes                 one-time clean slate: archive memory and task boards, carry open
@@ -53,7 +53,7 @@ def main(argv=None):
     us.add_argument("--show", metavar="YYYY-MM-DDTHH", help="print one hour's report from the saved state")
     gr = sub.add_parser("graphs"); gr.add_argument("--force", action="store_true", help="re-export and rebuild every map")
     pc = sub.add_parser("pace", help="daily budget guard: at most 14 points of the weekly limit a day without the owner's OK (5-minute timer; no AI)")
-    pc.add_argument("action", nargs="?", default="run", choices=["run", "status", "allow"])
+    pc.add_argument("action", nargs="?", default="run", choices=["run", "status", "allow", "resume"])
     pc.add_argument("--dry-run", action="store_true", help="read and print what it would do; nothing is written or stopped")
     pc.add_argument("--points", type=float, help="allow: how many more points of the weekly limit the team may use today")
     pc.add_argument("--reason", help="allow: why it is needed (posted to the owner)")
