@@ -68,6 +68,24 @@ class PureParts(unittest.TestCase):
         self.assertEqual(pg.day_start(utc(1, 30, day=29), 2), utc(2))
         self.assertEqual(pg.day_start(utc(2, 0, day=29), 2), utc(2, day=29))
 
+    def test_the_owners_day_starts_at_2130_amsterdam(self):
+        cfg = dict(CFG, day_start_local="21:30", day_tz="Europe/Amsterdam")
+        self.assertEqual(pg.cfg_day_start(utc(20, 45), cfg), utc(20, 30))            # winter: 21:30 CET = 20:30 UTC
+        self.assertEqual(pg.cfg_day_start(utc(10, 0, day=29), cfg), utc(20, 30))
+        self.assertEqual(pg.cfg_day_start(utc(20, 29, day=29), cfg), utc(20, 30))
+        summer = dt.datetime(2027, 6, 1, 19, 45, tzinfo=dt.timezone.utc).timestamp()
+        self.assertEqual(pg.cfg_day_start(summer, cfg), dt.datetime(2027, 6, 1, 19, 30, tzinfo=dt.timezone.utc).timestamp())   # 21:30 CEST
+
+    def test_a_weekly_reset_inside_the_day_keeps_what_the_day_used(self):
+        cfg = dict(CFG, day_start_local="21:30", day_tz="Europe/Amsterdam")
+        deps = FakeDeps(tempfile.mkdtemp(), {"week": 90.0, "five": 5, "resets_at": "2026-12-05T02:00:00+00:00"})
+        pg.run_once(cfg, deps, now=dt.datetime(2026, 12, 4, 20, 35, tzinfo=dt.timezone.utc).timestamp(), log=quiet)
+        deps.usage = {"week": 95.0, "five": 5, "resets_at": "2026-12-05T02:00:00+00:00"}
+        pg.run_once(cfg, deps, now=dt.datetime(2026, 12, 5, 1, 55, tzinfo=dt.timezone.utc).timestamp(), log=quiet)
+        deps.usage = {"week": 1.0, "five": 5, "resets_at": "2026-12-12T02:00:00+00:00"}
+        _, d = pg.run_once(cfg, deps, now=dt.datetime(2026, 12, 5, 2, 30, tzinfo=dt.timezone.utc).timestamp(), log=quiet)
+        self.assertEqual(d["used"], 6.0)   # 5 before the reset + 1 after
+
     def test_base_is_zero_on_the_weekly_reset_day_and_the_day_start_reading_otherwise(self):
         self.assertEqual(pg.base_for_day([[utc(3), 2.0]], utc(2), pg.week_start(RESETS)), 0.0)
         samples = [[utc(1, 55, day=29), 17.0], [utc(2, 5, day=29), 18.0], [utc(5, day=29), 22.0]]

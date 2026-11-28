@@ -80,7 +80,8 @@ five_hour_percent = 95           # a task started above this would hit the 5-hou
                                  # a real need" and "stop much before 14%; if it is going to reach 14% soon, stop all and
                                  # report in Telegram". This replaces the owner's 2026-11-21 "no 14% stop" ([pace] above).
 enabled = true
-day_start_hour_utc = 2           # the day starts at the weekly reset hour
+day_start_local = "21:30"        # owner 2026-11-28: the day starts at 21:30 Amsterdam time (summer time followed)
+day_tz = "Europe/Amsterdam"
 cap_points = 14                  # points of the weekly limit a day; more only with `team pace allow` (the owner's OK)
 warn_points = 5                  # Telegram warning
 hold_points = 7                  # no new tasks (running tasks finish, the owner's chat works)

@@ -37,6 +37,8 @@ WEEK_S = 7 * 86400
 DEFAULTS = {
     "enabled": True,
     "day_start_hour_utc": 2,
+    "day_start_local": "",        # "HH:MM" in day_tz; when set it wins over day_start_hour_utc (owner 2026-11-28: 21:30 Amsterdam)
+    "day_tz": "",
     "cap_points": 14,             # the owner's daily limit, in points of the weekly limit
     "warn_points": 5,
     "hold_points": 7,
@@ -68,12 +70,24 @@ def config(team):
 
 # ---------------------------------------------------------------- pure parts (unit-tested)
 
-def day_start(now, hour):
-    d = datetime.datetime.fromtimestamp(now, datetime.timezone.utc)
-    start = d.replace(hour=hour, minute=0, second=0, microsecond=0)
+def day_start(now, hour, minute=0, tz=None):
+    """The last day start (hour:minute in tz, UTC when tz is empty) at or before now."""
+    zone = datetime.timezone.utc
+    if tz:
+        from zoneinfo import ZoneInfo
+        zone = ZoneInfo(tz)
+    d = datetime.datetime.fromtimestamp(now, zone)
+    start = d.replace(hour=hour, minute=minute, second=0, microsecond=0)
     if start > d:
-        start -= datetime.timedelta(days=1)
+        start = (start - datetime.timedelta(days=1)).replace(hour=hour, minute=minute)
     return start.timestamp()
+
+
+def cfg_day_start(now, cfg):
+    if cfg.get("day_start_local"):
+        h, m = (int(x) for x in str(cfg["day_start_local"]).split(":"))
+        return day_start(now, h, m, cfg.get("day_tz") or None)
+    return day_start(now, int(cfg["day_start_hour_utc"]))
 
 
 def week_start(resets_at):
@@ -135,7 +149,8 @@ def decide(samples, day, cfg, now, calls_hour=None, blind_minutes=0.0, gateway_a
     warn, hold, stop, limit, projections = limits_for(day, cfg)
     last = next((s for s in reversed(samples) if s[1] is not None), None)
     base = day.get("base")
-    used = None if base is None or last is None else max(0.0, float(last[1]) - float(base))
+    # carry: what the day used before the weekly limit reset inside it
+    used = None if base is None or last is None else max(0.0, float(last[1]) - float(base)) + float(day.get("carry", 0) or 0)
     rate = rate_per_hour(samples, now, cfg["rate_window_minutes"], cfg["min_rate_span_minutes"], cfg["min_rate_points"])
     hours_left = max(0.0, (day["start"] + 86400 - now) / 3600.0)
     eta = None
@@ -161,7 +176,7 @@ def decide(samples, day, cfg, now, calls_hour=None, blind_minutes=0.0, gateway_a
     busy = calls_hour is not None and calls_hour >= cfg["blind_busy_calls"]
     if gateway_active and busy and blind_minutes >= cfg["blind_hold_minutes"]:
         up("hold", f"the plan usage could not be read for {blind_minutes:.0f} minutes while the team is busy")
-    out.update({"used": used, "base": base, "warn": warn, "hold": hold, "stop": stop, "limit": limit, "rate": rate,
+    out.update({"day_start": day["start"], "used": used, "base": base, "warn": warn, "hold": hold, "stop": stop, "limit": limit, "rate": rate,
                 "eta": eta, "hours_left": hours_left, "week": last[1] if last else None, "five": last[2] if last else None})
     return out
 
@@ -191,7 +206,7 @@ def report_text(level, decision, now, calls=None, tasks=None, extra=""):
     used, limit = decision.get("used"), decision.get("limit")
     lines = [f"{head} ({fmt_utc(now)})"]
     if used is not None:
-        lines.append(f"Today: {used:g} of {limit:g} points of the weekly limit used since 02:00 UTC "
+        lines.append(f"Today: {used:g} of {limit:g} points of the weekly limit used since the day began ({fmt_utc(decision.get('day_start'))}) "
                      f"(week {decision.get('week')}%, 5-hour window {decision.get('five')}%).")
     else:
         lines.append("Today: the usage could not be read.")
@@ -209,7 +224,7 @@ def report_text(level, decision, now, calls=None, tasks=None, extra=""):
         lines.append("Nothing starts it again by itself. To allow more today, only with your OK: "
                      "bin/team pace allow --points N --reason \"why it is needed\" (it starts the team again).")
     elif level == "hold":
-        lines.append("Running tasks finish; new tasks wait. It lifts by itself when the numbers drop, or at 02:00 UTC.")
+        lines.append("Running tasks finish; new tasks wait. It lifts by itself when the numbers drop, or when the day resets.")
     lines.append("Note: Claude sessions on your laptop use the same account and count here too.")
     if extra:
         lines.append(extra)
@@ -347,7 +362,7 @@ def run_once(cfg, deps, now=None, dry=False, log=print):
     now = now or time.time()
     state = load_state(deps.state_path)
     samples = [s for s in state.get("samples", []) if s[0] >= now - cfg["keep_samples_hours"] * 3600]
-    start = day_start(now, int(cfg["day_start_hour_utc"]))
+    start = cfg_day_start(now, cfg)
     usage, error = None, None
     try:
         usage = deps.read_usage()
@@ -368,9 +383,15 @@ def run_once(cfg, deps, now=None, dry=False, log=print):
         if day["base"] is not None:
             day["base_at"] = now
     elif usage and usage["week"] < float(day["base"]) - 0.5:
-        # The meter went down: the weekly limit reset inside this day (or the day began on a stale reading).
+        # The meter went down: the weekly limit reset inside this day (the day starts at 21:30 Amsterdam, the week at
+        # 02:00 UTC), or the day began on a stale reading. What the day used before the reset still counts.
+        prev = next((s[1] for s in reversed(samples[:-1]) if s[1] is not None), None)
         ws = week_start(usage.get("resets_at"))
-        day["base"] = 0.0 if ws is not None and ws >= start - 1800 else usage["week"]
+        if ws is not None and ws >= start - 1800:
+            day["carry"] = float(day.get("carry", 0) or 0) + max(0.0, float(prev if prev is not None else day["base"]) - float(day["base"]))
+            day["base"] = 0.0
+        else:
+            day["base"] = usage["week"]
         day["base_at"] = now
     active = deps.gateway_active()
     if not active:
@@ -448,14 +469,14 @@ def allow(points, reason, deps, cfg, now=None, start_gateway=True, who="owner", 
         else:
             raise SystemExit(f"team pace allow: cannot read the usage here ({str(e)[:120]}) and there is no recent reading. "
                              "Give the weekly % shown on claude.ai or by Claude on the laptop: --week-now N. Nothing changed.")
-    start = day_start(now, int(cfg["day_start_hour_utc"]))
+    start = cfg_day_start(now, cfg)
     day = state.get("day") or {}
     if day.get("start") != start:
         day = {"start": start, "base": None, "allow": []}
     samples = state.get("samples", []) + ([[now, usage["week"], usage.get("five")]] if usage.get("resets_at") else [])
     if day.get("base") is None:
         day["base"] = base_for_day(samples, start, week_start(usage.get("resets_at")))
-    used = max(0.0, usage["week"] - (day["base"] or 0.0))
+    used = max(0.0, usage["week"] - (day["base"] or 0.0)) + float(day.get("carry", 0) or 0)
     until = used + float(points)
     day.setdefault("allow", []).append({"points": float(points), "until_used": until, "reason": reason.strip()[:300], "at": now, "by": who})
     state.update({"day": day, "samples": samples, "stopped": None, "level": "ok", "below_runs": 0, "blind_since": None})
