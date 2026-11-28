@@ -460,9 +460,9 @@ def render(state, start, end, title, jobs_state=None, stop=95.0):
                   f"   – new text in: {fmt_tok(tot['in'])}",
                   f"   – written answers: {fmt_tok(tot['out'])}"]
         drift = gw["reuse"].get("drift", 0) + gw["reuse"].get("invalidated", 0)
-        start = (f" · each started at {fmt_tok(tot['start_ctx'] / tot['new_sessions'])} tokens ({fmt_tok(tot['start_write'] / tot['new_sessions'])} written fresh)"
+        start_note = (f" · each started at {fmt_tok(tot['start_ctx'] / tot['new_sessions'])} tokens ({fmt_tok(tot['start_write'] / tot['new_sessions'])} written fresh)"
                  if tot["new_sessions"] else "")
-        lines.append(f"• New sessions: {tot['new_sessions']}{start} · rebuilt after a prompt change: {drift}")
+        lines.append(f"• New sessions: {tot['new_sessions']}{start_note} · rebuilt after a prompt change: {drift}")
         if tot["advisor"]:
             lines.append(f"• Advisor (hidden Opus second opinions): {tot['advisor']} call{'' if tot['advisor'] == 1 else 's'} · "
                          f"{fmt_tok(tot['advisor_tok'])} tokens · ${tot['advisor_wc']:,.2f}")

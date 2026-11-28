@@ -1710,11 +1710,11 @@ def cmd_watch(args):
     asks_path = expand(cfg.get("asks_file", "~/.openclaw/workspace/coordinator/owner-asks.md"))
     page_path = expand(cfg.get("page", "~/progress/index.html"))
     watch.write_atomic(asks_path, watch.asks_markdown(asks, now))
-    usage = ""
+    limit_note = ""
     lim = jobs_state.get("claudeLimitedUntil") or 0
     if lim > now * 1000:
-        usage = "Claude limited until " + datetime.datetime.fromtimestamp(lim / 1000, datetime.timezone.utc).strftime("%m-%d %H:%M UTC")
-    watch.write_atomic(page_path, watch.render_page(items, jobs_state, now, usage, held))
+        limit_note = "Claude limited until " + datetime.datetime.fromtimestamp(lim / 1000, datetime.timezone.utc).strftime("%m-%d %H:%M UTC")
+    watch.write_atomic(page_path, watch.render_page(items, jobs_state, now, limit_note, held))
     if getattr(args, "dry_run", False):
         print(watch.asks_markdown(asks, now)[:2000])
         for kind, text in watch.watchdog(items, jobs_state, now, watch.gateway_active(), watch.disk_used_pct(), held):
