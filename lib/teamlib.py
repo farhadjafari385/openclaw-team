@@ -349,6 +349,8 @@ def guard_config(team, projects, live, mirror=True):
         "spawn": {
             "allowedModels": m["spawn_allowed"],
             "allowedThinking": m["spawn_thinking"],
+            # The whole team's tasks at once (owner 2026-11-28: 3): OpenClaw's maxConcurrent counts per spawning session only.
+            "maxRunning": int(lim["max_concurrent_tasks"]),
             "defaultRunTimeoutSeconds": int(lim["task_timeout_seconds"]),
             "minRunTimeoutSeconds": 1800,
             "cleanup": "delete",
