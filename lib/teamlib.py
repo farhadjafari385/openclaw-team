@@ -27,6 +27,7 @@ import heal  # noqa: E402
 import watch  # noqa: E402
 import graphs  # noqa: E402
 import usage  # noqa: E402
+import pace_guard  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 HOME = Path.home()
@@ -373,6 +374,9 @@ def guard_config(team, projects, live, mirror=True):
             "resultsOnly": True,
         },
         "skills": skill_catalog(team),
+        # The orchestrator's message-tool posts (owner 2026-11-28: "too many spam messages in the team topic"; 160 in 12 h):
+        # no acknowledgement posts, at most posts_per_hour in a rolling hour (token-guard posts.js; enforced in safety mode).
+        "posts": {"perHour": int(team.get("guard", {}).get("posts_per_hour", 6)), "noAcks": bool(team.get("guard", {}).get("no_ack_posts", True))},
         "triage": {
             "enabled": bool(team.get("triage", {}).get("enabled", True)),
             "everyMinutes": int(team.get("triage", {}).get("every_minutes", 10)),
@@ -481,6 +485,8 @@ def desired_config(team, projects, live, mirror=True):
                     "maxConcurrent": int(lim["max_concurrent_tasks"]),
                     "maxChildrenPerAgent": int(lim["max_concurrent_tasks"]),  # the orchestrator's tasks: the whole team's
                     "maxSpawnDepth": 1,
+                    # A task inherits the orchestrator's thinking unless this is set (OpenClaw tools/subagents/tool-reference.md:66).
+                    "thinking": m["specialists"].get("thinking", "low"),
                     "runTimeoutSeconds": int(lim["task_timeout_seconds"]),
                     "archiveAfterMinutes": 30,
                 },
@@ -745,6 +751,12 @@ UNITS = {
     # what was written since its last run, at the lowest CPU and disk priority, capped at 30% of one CPU and 400 MB.
     "openclaw-team-usage.service": "[Unit]\nDescription=openclaw-team: hourly usage report and alarms (no AI)\n\n[Service]\nType=oneshot\nNice=19\nIOSchedulingClass=idle\nCPUQuota=30%\nMemoryMax=400M\nTimeoutStartSec=8min\nExecStart=/usr/bin/python3 %h/openclaw-team/bin/team usage\n",
     "openclaw-team-usage.timer": "[Unit]\nDescription=openclaw-team usage report (hourly at :02) and alarms every 10 minutes\n\n[Timer]\nOnCalendar=*:02/10\nAccuracySec=20s\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n",
+    # 2026-11-28 (owner: "a guardrail to prevent use of 14% daily, just on my permission"): the daily budget guard
+    # (lib/pace_guard.py), code only, every 5 minutes, also while the gateway is down or starting. Its stop leaves the flag
+    # file below, and the gateway does not start while it exists: no timer, heal, crash restart or reboot brings it back.
+    "openclaw-team-pace.service": "[Unit]\nDescription=openclaw-team: daily budget guard, at most 14 points of the weekly limit a day without the owner's OK (no AI)\n\n[Service]\nType=oneshot\nNice=5\nMemoryMax=300M\nTimeoutStartSec=8min\nExecStart=/usr/bin/python3 %h/openclaw-team/bin/team pace\n",
+    "openclaw-team-pace.timer": "[Unit]\nDescription=openclaw-team daily budget guard every 5 minutes\n\n[Timer]\nOnBootSec=1min\nOnCalendar=*:02/5\nAccuracySec=15s\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n",
+    "openclaw-gateway.service.d/team-budget-stop.conf": "[Unit]\nConditionPathExists=!%h/.openclaw/token-guard-state/budget-stop\n",
     "openclaw-gateway.service.d/team-mcp-timeout.conf": "[Service]\nEnvironment=MCP_TIMEOUT=120000\n",
     # 2026-11-24 (owner approved): OpenClaw starts every agent's Claude Code with --setting-sources user, so the host
     # user's ~/.claude leaks into all agents. The advisor (advisorModel Opus) made hidden Opus calls inside agent turns
@@ -772,7 +784,8 @@ def gateway_env_check():
         return (False, "gateway environment unreadable (is the gateway running?)")
     return (not missing, "agents' Claude switches in the gateway environment: " + ("advisor off, auto memory off" if not missing else f"missing {missing} (restart the gateway)"))
 TIMERS = ("openclaw-team-drift.timer", "openclaw-team-report.timer", "openclaw-team-gc.timer", "openclaw-team-disk.timer", "openclaw-team-graphs.timer",
-          "openclaw-team-heal.timer", "openclaw-team-prio.timer", "openclaw-team-watch.timer", "openclaw-team-usage.timer")
+          "openclaw-team-heal.timer", "openclaw-team-prio.timer", "openclaw-team-watch.timer", "openclaw-team-usage.timer",
+          "openclaw-team-pace.timer")
 
 
 def install_units(lock):
@@ -1717,7 +1730,7 @@ def cmd_watch(args):
     watch.write_atomic(page_path, watch.render_page(items, jobs_state, now, limit_note, held))
     if getattr(args, "dry_run", False):
         print(watch.asks_markdown(asks, now)[:2000])
-        for kind, text in watch.watchdog(items, jobs_state, now, watch.gateway_active(), watch.disk_used_pct(), held):
+        for kind, text in watch.watchdog(items, jobs_state, now, watch.gateway_active(), watch.disk_used_pct(), held, watch.budget_state(now)):
             print("ALERT", kind, text)
         return
     if skip_during_startup("team watch"):
@@ -1725,7 +1738,7 @@ def cmd_watch(args):
         return
     sent = state.setdefault("sent", {})
     if items:
-        for kind, text in watch.watchdog(items, jobs_state, now, watch.gateway_active(), watch.disk_used_pct(), held):
+        for kind, text in watch.watchdog(items, jobs_state, now, watch.gateway_active(), watch.disk_used_pct(), held, watch.budget_state(now)):
             if watch.due(state, kind, now) and notify(team, "Team watch: " + text):
                 sent[kind] = now
     late = usage.report_overdue(watch.read_json(USAGE_STATE, {}), now)
@@ -1890,6 +1903,12 @@ def cmd_leaks(args):
         print(f"LEAK {where}: {what}")
     print(f"leaks: {len(found)} in {len(texts)} texts")
     sys.exit(1 if found else 0)
+
+
+def cmd_pace(args):
+    """The daily budget guard (lib/pace_guard.py): run (the 5-minute timer), status, or the owner's allow."""
+    team, _ = load()
+    return pace_guard.cmd(args, team, lambda text, topic=None: notify(team, text, topic))
 
 
 def cmd_notify(args):

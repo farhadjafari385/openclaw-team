@@ -81,9 +81,25 @@ def running(jobs_state):
     return [j for j in (jobs_state.get("jobs") or {}).values() if j.get("status") == "running"]
 
 
-def watchdog(items, jobs_state, now, gateway_ok, disk_pct, held=()):
-    """Alerts for the owner: (kind, text). Pure: the caller rate-limits and sends."""
+def budget_state(now, state_dir=None):
+    """"stop" while the daily budget guard has stopped the team (pace_guard's flag file), "hold" while its hold is in
+    force, else None. The budget guard reports those itself, once; the watchdog must not repeat them every 2 hours."""
+    d = Path(state_dir) if state_dir else Path.home() / ".openclaw" / "token-guard-state"
+    if (d / "budget-stop").exists():
+        return "stop"
+    hold = read_json(d / "budget-hold.json", {})
+    try:
+        return "hold" if float(hold.get("until", 0)) > now * 1000 else None
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def watchdog(items, jobs_state, now, gateway_ok, disk_pct, held=(), budget=None):
+    """Alerts for the owner: (kind, text). Pure: the caller rate-limits and sends. budget: budget_state() ("stop",
+    "hold" or None): a team the daily budget guard stopped or holds is not "down" or "idle"."""
     alerts = []
+    if budget == "stop":
+        gateway_ok = True   # stopped on purpose and already reported by the budget guard
     limited = (jobs_state.get("claudeLimitedUntil") or 0) > now * 1000
     todo = unblocked_todo(items, held)
     spawned = recent_spawns(jobs_state, (now - 2 * 3600) * 1000)
@@ -94,7 +110,7 @@ def watchdog(items, jobs_state, now, gateway_ok, disk_pct, held=()):
     if limited:
         until = dt.datetime.fromtimestamp(jobs_state["claudeLimitedUntil"] / 1000, dt.timezone.utc)
         alerts.append(("limit", f"The team is out of Claude usage until {until:%m-%d %H:%M} UTC; no task can start before then."))
-    elif gateway_ok and todo and not spawned and not running(jobs_state):
+    elif gateway_ok and not budget and todo and not spawned and not running(jobs_state):
         ids = ", ".join(i["id"] for i in todo[:6])
         alerts.append(("idle", f"The team started no task in 2 hours while {len(todo)} unblocked item(s) wait in To do ({ids}). The orchestrator is not dispatching."))
     stale = []
@@ -103,7 +119,7 @@ def watchdog(items, jobs_state, now, gateway_ok, disk_pct, held=()):
             t = max(parse_ts(i.get("updated_ts")), last_status_ts(i, "in_progress"))
             if t and now - t > 3 * 3600:
                 stale.append(i["id"])
-    if stale and not limited:
+    if stale and not limited and not budget:
         alerts.append(("stale", f"{len(stale)} item(s) In progress with no board change for 3 hours: {', '.join(stale[:8])}."))
     return alerts
 

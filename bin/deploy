@@ -18,6 +18,12 @@ for a in "$@"; do
   case "$top" in openclaw-token-guard/) TG="$a";; openclaw-team/) TEAM="$a";; *) echo "not a team archive: $a"; exit 1;; esac
 done
 [ -n "$TG$TEAM$PULL" ] || { echo "nothing to deploy (give repo archives, or --pull)"; exit 1; }
+# The daily budget guard has stopped the team (owner 2026-11-28): the gateway may not start, so a deploy would only wait
+# for it and then report it "back". The owner lifts the stop first: bin/team pace allow --points N --reason "...".
+if [ -e "$HOME/.openclaw/token-guard-state/budget-stop" ]; then
+  echo "deploy: the daily budget stop is in force (~/.openclaw/token-guard-state/budget-stop); not deploying. The owner lifts it with: bin/team pace allow --points N --reason \"why\""
+  exit 1
+fi
 # Our own timers stay off while we deploy: on 2026-11-11 the locked-agent check restarted the gateway at 22:38 and
 # this script restarted it again at 22:41, one minute into that start; the half-started gateway and the next start
 # left agents locked. The session clean-up, disk janitor and code maps add load a start cannot take on this host.

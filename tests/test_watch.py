@@ -107,6 +107,23 @@ class Cost(unittest.TestCase):
         jobs["jobs"]["a"]["verdict"] = "blocked"
         self.assertIn("Task ends: blocked 1", watch.digest_text(items, [], NOW, (), jobs))
 
+class BudgetQuietTest(unittest.TestCase):
+    """2026-11-28: a team the daily budget guard stopped or holds is not reported as down or idle every 2 hours."""
+    def test_stop_and_hold_silence_the_down_and_idle_alerts(self):
+        import tempfile, json as _json
+        items = [{"id": "a1", "status": "todo", "project": "ai", "owner": "writer"}]
+        self.assertIn("gateway", [k for k, _ in watch.watchdog(items, {"jobs": {}}, NOW, False, 50.0)])
+        self.assertEqual([k for k, _ in watch.watchdog(items, {"jobs": {}}, NOW, False, 50.0, budget="stop")], [])
+        self.assertNotIn("idle", [k for k, _ in watch.watchdog(items, {"jobs": {}}, NOW, True, 50.0, budget="hold")])
+        self.assertIn("disk", [k for k, _ in watch.watchdog(items, {"jobs": {}}, NOW, False, 95.0, budget="stop")])
+        d = tempfile.mkdtemp()
+        self.assertIsNone(watch.budget_state(NOW, d))
+        Path(d, "budget-hold.json").write_text(_json.dumps({"until": (NOW + 600) * 1000}))
+        self.assertEqual(watch.budget_state(NOW, d), "hold")
+        self.assertIsNone(watch.budget_state(NOW + 601, d))
+        Path(d, "budget-stop").write_text("{}")
+        self.assertEqual(watch.budget_state(NOW + 601, d), "stop")
+
 
 if __name__ == "__main__":
     unittest.main()

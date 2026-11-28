@@ -105,7 +105,7 @@ class ConfigTest(unittest.TestCase):
         self.assertIs(guard["board"]["requireDoneWhen"], True)
         self.assertIn("anthropic/claude-opus-5-5", guard["spawn"]["allowedModels"])  # owner: never downgrade to save tokens
         self.assertEqual(e["coordinator"]["model"]["primary"], "anthropic/claude-opus-5-5")  # owner: never downgrade to save tokens
-        self.assertEqual(e["coordinator"]["thinkingDefault"], "medium")
+        self.assertEqual(e["coordinator"]["thinkingDefault"], "low")   # owner 2026-11-28: lower effort
         self.assertEqual(e["devops"]["model"]["fallbacks"], [])
         g = d["plugins"]["entries"]["token-guard"]["config"]
         self.assertEqual(g["mirror"]["botTokenFiles"], {"coordinator": "/s/orc", "devops": "/s/dev"})
@@ -181,11 +181,11 @@ class BoardTopicsSessionsTest(unittest.TestCase):
         # 2026-11-22: at 12 a day the triage could no longer wake an idle team by early afternoon (73 open
         # items, nothing running, for 25 minutes after a restart). The count is a fuse; an unchanged board is
         # what must not be woken again (next line).
-        self.assertEqual(g["triage"]["maxWakesPerDay"], 48)
+        self.assertEqual(g["triage"]["maxWakesPerDay"], 16)   # owner 2026-11-28: a third of the orchestrator's cost was triage wakes
         self.assertEqual(g["triage"]["sameStateRewakeMinutes"], 180)
         # 2026-11-23: the session that receives the wakes starts fresh when quiet (it was 30% of all usage, half
         # of it its own history written to the cache again). Only that session: never a chat with the owner.
-        self.assertEqual(g["jobs"]["fresh"], {"enabled": True, "everyMinutes": 30})
+        self.assertEqual(g["jobs"]["fresh"], {"enabled": False, "everyMinutes": 30})   # OFF (2026-11-28): the reset killed every running task
         self.assertRegex(g["jobs"]["idleWakeSession"], r"^agent:[a-z]+:explicit:team-ops$")
 
     def test_up_to_10_items_at_once_in_the_owners_project_order_and_ci_followed_by_the_guard(self):
@@ -504,7 +504,7 @@ class BoardTopicsSessionsTest(unittest.TestCase):
         worker = self.agents_md("qa")
         self.assertIn("Start with one or two plain sentences for the team", worker)
         self.assertIn("<one or two plain sentences>\n\nRESULT: done", worker)
-        self.assertIn("It is threaded under the worker's result automatically", self.agents_md("coordinator"))
+        self.assertIn('post nothing: no thanks or "accepted"', self.agents_md("coordinator"))   # owner 2026-11-28: no acknowledgement posts
 
     def test_the_owner_is_never_given_a_pronoun(self):
         import re
