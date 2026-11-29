@@ -945,6 +945,12 @@ def cmd_apply(args):
         mchanged, mfiles = patch_model_build_timeout(openclaw_dist(), mms, backup / "openclaw-dist")
         print(f"OpenClaw model runtime build timeout: {len(mchanged)} files set to {mms} ms" if mfiles
               else "WARNING: OpenClaw's model runtime build timeout was not found; agents may lock at startup")
+    pms = int(team["limits"].get("process_poll_max_ms", 0) or 0)
+    if pms:
+        pchanged, pfiles = patch_poll_wait(openclaw_dist(), pms, backup / "openclaw-dist")
+        print(f"OpenClaw process poll wait: {len(pchanged)} files set to {pms} ms" if pfiles
+              else "WARNING: OpenClaw's process poll cap was not found; agents poll every 30 s")
+        bchanged = bchanged + pchanged
     if team["limits"].get("mcp_defer_tools"):
         dchanged, dfiles = patch_mcp_defer(openclaw_dist(), True, backup / "openclaw-dist")
         print(f"OpenClaw tool schemas deferred: {len(dchanged)} files changed" if dfiles
@@ -1161,6 +1167,59 @@ def model_build_timeout_check(dist, ms):
         return False, "OpenClaw model runtime build timeout: not found (OpenClaw changed it: agents may lock at startup again)"
     bad = [os.path.basename(f) for f, s in texts.items() if _model_build_patched(s, ms) != s]
     return not bad, f"OpenClaw model runtime build timeout {int(ms)} ms" + (f": reset in {bad} (run apply)" if bad else "")
+
+
+# OpenClaw's process tool caps one `poll` wait at 30 s (MAX_POLL_WAIT_MS = 3e4 in bash-tools-*.mjs; the tool's description
+# says so, in exec-tool-timeout-*.mjs; not configurable), although the wait already ends the moment the process prints
+# or exits. 2026-11-28 20:30 to 2026-11-29 01:00 UTC: 353 of the team's 1,007 model calls were polls (median wait 31 s,
+# "(no new output) Process still running"), each re-reading the agent's ~50k-token conversation to learn nothing.
+# apply sets [limits] process_poll_max_ms and the description, so one call waits through a quiet build.
+POLL_MAX_RE = r"const MAX_POLL_WAIT_MS = [0-9.e]+;"
+POLL_DESC_RE = r"For poll: wait up to this many milliseconds before returning; max [0-9]+ ms[^\"\n]*"
+
+
+def poll_wait_files(dist):
+    if not dist or not Path(dist).is_dir():
+        return []
+    r = subprocess.run(["grep", "-rlE", "--include=*.mjs", "-e", POLL_MAX_RE,
+                        "-e", "For poll: wait up to this many milliseconds before returning; max [0-9]+ ms", str(dist)],
+                       capture_output=True, text=True)
+    return sorted(r.stdout.split())
+
+
+def _poll_wait_patched(s, ms):
+    ms = int(ms)
+    s = re.sub(POLL_MAX_RE, f"const MAX_POLL_WAIT_MS = {ms};", s)
+    return re.sub(POLL_DESC_RE, f"For poll: wait up to this many milliseconds before returning; max {ms} ms. The wait ends at once "
+                                f"on new output or exit, so pass {ms} to wait through a quiet build in one call", s)
+
+
+def patch_poll_wait(dist, ms, backup_dir=None):
+    """Returns (files changed, files holding the cap or its description)."""
+    files, changed = poll_wait_files(dist), []
+    for f in files:
+        s = read(f)
+        new = _poll_wait_patched(s, ms)
+        if new == s:
+            continue
+        if backup_dir:
+            Path(backup_dir).mkdir(parents=True, exist_ok=True)
+            shutil.copy2(f, Path(backup_dir) / os.path.basename(f))
+        mode = os.stat(f).st_mode
+        tmp = f + ".team-tmp"
+        Path(tmp).write_text(new)
+        os.chmod(tmp, mode)
+        os.replace(tmp, f)
+        changed.append(f)
+    return changed, files
+
+
+def poll_wait_check(dist, ms):
+    texts = {f: read(f) for f in poll_wait_files(dist)}
+    if not any(re.search(POLL_MAX_RE, s) for s in texts.values()):
+        return False, "OpenClaw process poll cap: not found (OpenClaw changed it: agents may poll every 30 s again)"
+    bad = [os.path.basename(f) for f, s in texts.items() if _poll_wait_patched(s, ms) != s]
+    return not bad, f"OpenClaw process poll wait {int(ms)} ms" + (f": reset in {bad} (run apply)" if bad else "")
 
 
 # OpenClaw hands Claude Code its tool server with alwaysLoad: true (mcp-http.loopback-runtime-*.mjs), which Claude Code
@@ -1438,6 +1497,9 @@ def checks(team, projects):
     mms = int(team["limits"].get("model_runtime_build_timeout_ms", 0) or 0)
     if mms:
         results.append(model_build_timeout_check(openclaw_dist(), mms))
+    pms = int(team["limits"].get("process_poll_max_ms", 0) or 0)
+    if pms:
+        results.append(poll_wait_check(openclaw_dist(), pms))
     if team["limits"].get("mcp_defer_tools"):
         results.append(mcp_defer_check(openclaw_dist(), True))
     if team["limits"].get("cli_stable_system_prompt"):

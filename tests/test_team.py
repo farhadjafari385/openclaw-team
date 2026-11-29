@@ -312,6 +312,36 @@ class BoardTopicsSessionsTest(unittest.TestCase):
             self.assertFalse(ok)
             self.assertIn("not found", msg)
 
+    def test_the_process_poll_wait_is_raised_in_openclaw_and_checked(self):
+        # 2026-11-29: a third of the team's calls were 30 s polls of a quiet build, each re-reading ~50k tokens.
+        self.assertGreaterEqual(int(self.team["limits"]["process_poll_max_ms"]), 120000)
+        with tempfile.TemporaryDirectory() as d:
+            dist = Path(d) / "dist"
+            dist.mkdir()
+            tool = dist / "bash-tools-Ab1.mjs"
+            desc = dist / "exec-tool-timeout-Cd2.mjs"
+            tsrc = "const MAX_POLL_WAIT_MS = 3e4;\nconst OTHER_MS = 3e4;\n"
+            dsrc = ('timeout: Type.Optional(Type.Number({ description: "For poll: wait up to this many milliseconds before returning; '
+                    'max 30000 ms, higher values are clamped to 30000", minimum: 0 }))\n')
+            tool.write_text(tsrc)
+            desc.write_text(dsrc)
+            self.assertFalse(teamlib.poll_wait_check(dist, 240000)[0])
+            changed, files = teamlib.patch_poll_wait(dist, 240000, Path(d) / "backup")
+            self.assertEqual(sorted(changed), sorted([str(tool), str(desc)]))
+            self.assertIn("const MAX_POLL_WAIT_MS = 240000;\n", tool.read_text())
+            self.assertIn("const OTHER_MS = 3e4;", tool.read_text())  # nothing else touched
+            d2 = desc.read_text()
+            self.assertIn("max 240000 ms. The wait ends at once on new output or exit", d2)
+            self.assertIn('in one call", minimum: 0 }))', d2)  # the JS string still closes
+            self.assertEqual((Path(d) / "backup" / tool.name).read_text(), tsrc)
+            self.assertEqual(teamlib.patch_poll_wait(dist, 240000)[0], [])  # idempotent
+            self.assertTrue(teamlib.poll_wait_check(dist, 240000)[0])
+            self.assertFalse(teamlib.poll_wait_check(dist, 300000)[0])  # a new value is applied again
+            tool.write_text("const SOMETHING_ELSE = 1;\n")
+            ok, msg = teamlib.poll_wait_check(dist, 240000)
+            self.assertFalse(ok)
+            self.assertIn("not found", msg)
+
     def test_the_model_runtime_build_timeout_is_raised_in_openclaw_and_checked(self):
         # 2026-11-16: the orchestrator's model setup timed out at OpenClaw's fixed 120 s three starts in a row and stayed locked.
         self.assertGreaterEqual(int(self.team["limits"]["model_runtime_build_timeout_ms"]), 300000)
