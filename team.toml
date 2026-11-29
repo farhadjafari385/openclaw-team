@@ -28,7 +28,7 @@ spawn_allowed = [                  # owner 2026-11-17: never take Opus away to s
   "anthropic/claude-sonnet-5-5",   # a retired version leaves this list; the guard moves its requests to the next one
   "anthropic/claude-haiku-5-5",
 ]
-spawn_thinking = ["off", "minimal", "low", "medium"]   # owner 2026-11-28: lower effort. "high" left the list: a task asked for it runs on its agent's default (low)
+spawn_thinking = ["off", "minimal", "low", "medium", "high"]   # owner 2026-11-29: "models/efforts should depend on the tasks"; the guard never rewrites a task's effort (the coordinator's table picks the lowest that fits)
 
 [limits]
 bootstrap_max_chars = 34000      # generated AGENTS.md files stay well below this (raised 2026-11-09 for the pre-approval and user-path rules)
