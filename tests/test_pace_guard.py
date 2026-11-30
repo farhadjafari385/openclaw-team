@@ -172,12 +172,28 @@ class Runs(unittest.TestCase):
         self.assertIn("Team STOPPED", deps.events[0][1])
         self.assertTrue(deps.events[1][1], "the flag file exists before the gateway is stopped")
         self.assertTrue(deps.stop_path.exists() and deps.hold_path.exists())
-        # the next runs: still stopped, no second message, nothing started; a new day does not lift it either
+        # the next runs of the same day: still stopped, no second message, nothing started
         deps.events.clear()
-        for t in (utc(15, 5), utc(15, 10), utc(3, day=29)):
+        for t in (utc(15, 5), utc(15, 10)):
             self.assertEqual(pg.run_once(CFG, deps, now=t, log=quiet)[0], "stop")
         self.assertEqual(deps.events, [])
         self.assertTrue(deps.stop_path.exists())
+
+    def test_a_new_day_lifts_the_stop_and_starts_the_team(self):
+        # owner 2026-11-30: "it should auto resume on new day"
+        deps = FakeDeps(self.tmp, usage(18))
+        self.assertEqual(pg.run_once(CFG, deps, now=utc(15), log=quiet)[0], "stop")
+        deps.events.clear()
+        deps.usage = usage(19)
+        self.assertEqual(pg.run_once(CFG, deps, now=utc(3, day=29), log=quiet)[0], "ok")
+        self.assertFalse(deps.stop_path.exists())
+        self.assertEqual([e[0] for e in deps.events], ["start_gateway", "notify"])
+        self.assertIn("New budget day", deps.events[1][1])
+        deps.events.clear()
+        self.assertEqual(pg.run_once(CFG, deps, now=utc(3, 5, day=29), log=quiet)[0], "ok")
+        self.assertEqual(deps.events, [])                          # started once, told once
+        deps.usage = usage(19 + 9)
+        self.assertEqual(pg.run_once(CFG, deps, now=utc(9, day=29), log=quiet)[0], "stop")   # the new day's own 9-point stop
 
     def test_a_deleted_flag_comes_back_while_stopped(self):
         deps = FakeDeps(self.tmp, usage(18))

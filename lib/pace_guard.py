@@ -7,10 +7,11 @@ at the day's start. Levels, each reported to the owner in Telegram once:
   warn  report only
   hold  no new tasks: budget-hold.json, which the token-guard plugin reads (running tasks finish; the owner's chat works)
   stop  report first, then the flag file budget-stop (the gateway unit has ConditionPathExists=!<it>, so no timer,
-        heal, crash restart or reboot starts it), then the gateway is stopped. Nothing restarts it by itself.
+        heal, crash restart or reboot starts it), then the gateway is stopped. It lasts the rest of the day: the first
+        run of a new day lifts it and starts the gateway (owner 2026-11-30: "it should auto resume on new day").
 It stops well before 14: at 9 points, or earlier when the speed of the last hour would reach 14 within 3 hours, or
-when the team makes runaway numbers of Claude calls (the meter moves in whole points and lags). Only the owner lifts a
-stop or allows more: `team pace allow --points N --reason "..."` (agents are refused by the token guard).
+when the team makes runaway numbers of Claude calls (the meter moves in whole points and lags). Within the day only
+the owner lifts a stop or allows more: `team pace allow --points N --reason "..."` (agents are refused by the token guard).
 Laptop sessions on the same Claude account count too: the meter cannot tell them apart.
 """
 import datetime
@@ -182,7 +183,7 @@ def decide(samples, day, cfg, now, calls_hour=None, blind_minutes=0.0, gateway_a
 
 
 def next_level(state, decision, cfg):
-    """Hysteresis and latching: a stop stays until the owner lifts it; a hold ends only after `release_runs` runs below."""
+    """Hysteresis and latching: a stop stays until the owner lifts it or the day ends; a hold ends only after `release_runs` runs below."""
     prev = state.get("level", "ok")
     want = decision["level"]
     if state.get("stopped"):
@@ -376,8 +377,15 @@ def run_once(cfg, deps, now=None, dry=False, log=print):
         state["blind_since"] = now
     day = state.get("day") or {}
     if day.get("start") != start:
-        # A new day: the base is set again; a latched stop stays until the owner lifts it.
+        # A new day: the base is set again, and a stop from an earlier day is lifted (owner 2026-11-30).
         day = {"start": start, "base": None, "allow": []}
+        if state.get("stopped") and float(state["stopped"].get("at") or 0) < start:
+            state.update({"stopped": None, "level": "ok", "below_runs": 0, "new_day_resume": True})
+            for f in (deps.stop_path, deps.hold_path):
+                try:
+                    f.unlink()
+                except FileNotFoundError:
+                    pass
     if day.get("base") is None:
         day["base"] = base_for_day(samples, start, week_start(usage.get("resets_at")) if usage else None)
         if day["base"] is not None:
@@ -433,6 +441,11 @@ def run_once(cfg, deps, now=None, dry=False, log=print):
     elif level in ("warn", "hold") and rank[level] > rank.get(prev, 0) and now - float(notified.get(level, 0)) > 3600:
         deps.notify(report_text(level, decision, now, calls, tasks), int(cfg["topic"]) or None)
         notified[level] = now
+    if state.pop("new_day_resume", None) and level != "stop":
+        started = deps.start_gateway() if not active else None
+        log(f"team pace: new day, yesterday's budget stop lifted; gateway start: {started}")
+        deps.notify("▶️ New budget day: yesterday's stop is lifted and the team starts again "
+                    "(warn 5, hold 7, stop 9 of 14 points).", int(cfg["topic"]) or None)
     if state.get("stopped") and not deps.stop_path.exists():
         write_json(deps.stop_path, state["stopped"])   # the flag is the lock on the gateway: keep it while stopped
     if state.get("stopped") and active and level == "stop" and state["stopped"].get("at") != now:
@@ -441,7 +454,7 @@ def run_once(cfg, deps, now=None, dry=False, log=print):
         log(f"team pace: the gateway was running during a budget stop; stopped again: {'done' if ok else 'FAILED'}")
         if now - float(notified.get("restop", 0)) > 3600:
             deps.notify(f"⛔ The team gateway was running during today's budget stop; it was stopped again ({'done' if ok else 'FAILED'}). "
-                        "Only the owner lifts the stop: bin/team pace allow --points N --reason \"why\".", int(cfg["topic"]) or None)
+                        "It lifts at the start of the next day, or the owner lifts it now: bin/team pace allow --points N --reason \"why\".", int(cfg["topic"]) or None)
             notified["restop"] = now
     state.update({"samples": samples, "day": day, "level": level, "last_run": now, "last_decision": {k: decision[k] for k in ("used", "limit", "rate", "reasons", "level")}})
     write_json(deps.state_path, state)
