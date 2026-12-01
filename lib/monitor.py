@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import time
+import urllib.request
 from pathlib import Path
 
 import watch
@@ -21,9 +22,10 @@ HOME = Path.home()
 STATE = HOME / ".openclaw" / "token-guard-state"
 ASSETS = Path(__file__).resolve().parent.parent / "monitor"
 ASSET_FILES = ("index.html", "app.js", "app.css")
-# the village (owner 2026-12-01: "the monitor as a game, with every detail of the monitor"), published to <page>/village/
-VILLAGE = Path(__file__).resolve().parent.parent / "village"
-VILLAGE_FILES = ("index.html", "village.js", "village.css")
+# Team HQ (openclaw-ui) is served at <page>/village/ and reads its live feed from <page>/feed.json: a copy of the
+# village feed (loopback only, openclaw-village-feed.service) written here every minute (owner 2026-12-01: "the openclaw-ui
+# village and agent profile mixed with the monitor").
+FEED_URL = "http://127.0.0.1:8790/api/feed"
 JOB_DAYS = 14
 PACE_HOURS = 168   # a week of budget samples: the weekly-limit chart
 EVENT_DAYS = 14
@@ -222,6 +224,16 @@ def build(now=None, held=()):
     }
 
 
+def feed_snapshot(url=FEED_URL):
+    """The village feed body, or None when the feed is down (feed.json then keeps the last good copy)."""
+    try:
+        with urllib.request.urlopen(url, timeout=10) as r:
+            body = json.loads(r.read().decode())
+    except (OSError, ValueError):
+        return None
+    return body if isinstance(body, dict) and isinstance(body.get("agents"), list) else None
+
+
 def publish(out_dir, data):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -234,16 +246,8 @@ def publish(out_dir, data):
         dst = out / name
         if not dst.exists() or dst.read_text() != src:
             watch.write_atomic(dst, src)
-    if VILLAGE.is_dir():
-        vdir = out / "village"
-        vdir.mkdir(exist_ok=True)
-        vver = hashlib.sha1("".join((VILLAGE / n).read_text() for n in VILLAGE_FILES if n != "index.html").encode()).hexdigest()[:10]
-        for name in VILLAGE_FILES:
-            src = (VILLAGE / name).read_text()
-            if name == "index.html":
-                src = src.replace("village.css?v=1", f"village.css?v={vver}").replace("village.js?v=1", f"village.js?v={vver}")
-            dst = vdir / name
-            if not dst.exists() or dst.read_text() != src:
-                watch.write_atomic(dst, src)
+    feed = feed_snapshot()
+    if feed is not None:
+        watch.write_atomic(out / "feed.json", json.dumps(feed, separators=(",", ":")))
     watch.write_atomic(out / "data.json", json.dumps(data, separators=(",", ":")))
     return out / "data.json"

@@ -42,9 +42,9 @@ class MonitorTest(unittest.TestCase):
             self.assertEqual(json.loads(Path(p).read_text())["generated"], 1)
             for f in monitor.ASSET_FILES:
                 self.assertTrue((Path(d) / f).exists())
-            for f in monitor.VILLAGE_FILES:
-                self.assertTrue((Path(d) / "village" / f).exists())
-            self.assertNotIn("village.js?v=1", (Path(d) / "village" / "index.html").read_text())
+
+    def test_feed_snapshot_is_none_when_the_feed_is_down(self):
+        self.assertIsNone(monitor.feed_snapshot("http://127.0.0.1:9/api/feed"))
 
     def test_server_health_has_the_town_hall_numbers(self):
         s = monitor.server(NOW)
