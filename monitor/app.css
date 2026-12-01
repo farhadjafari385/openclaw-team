@@ -58,9 +58,10 @@ tr.link td:first-child{color:var(--acc)}
 .chart .b{flex:1;display:flex;flex-direction:column-reverse;min-width:4px;height:100%;cursor:default}
 .chart .b i{display:block;width:100%}.chart .b i.d{background:var(--ok)}.chart .b i.f{background:var(--bad)}.chart .b i.r{background:var(--run);opacity:.55}
 .chart .b:hover i{filter:brightness(1.2)}
-.xlab{display:flex;gap:2px;font-size:10.5px;color:var(--mut)}.xlab span{flex:1;min-width:4px;text-align:center;overflow:hidden}
+.xlab{display:flex;gap:2px;font-size:10.5px;color:var(--mut)}.xlab span{flex:1;min-width:4px;text-align:left;overflow:visible;white-space:nowrap}
 .legend{display:flex;gap:14px;font-size:12px;color:var(--mut);margin:6px 0}.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
 .empty{color:var(--mut);padding:18px;text-align:center}
 .ask{border-left:3px solid var(--bad);padding:8px 12px;margin:8px 0;background:var(--card);border-radius:0 8px 8px 0}
 .ask .t{font-weight:600}.ask .m{color:var(--mut);font-size:12px}
 .foot{color:var(--mut);font-size:12px;padding:0 18px 20px}
+.dates{display:flex;align-items:center;gap:4px;margin-left:8px}.dates input{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:8px;padding:5px 6px}

@@ -3,7 +3,7 @@
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const H = 3600e3;
-const RANGES = { "1h": 1, "6h": 6, "24h": 24, "48h": 48, "7d": 168, "14d": 336 };
+const RANGES = { "1h": 1, "6h": 6, "24h": 24, "48h": 48, "7d": 168, "14d": 336, "30d": 720, "all": 0, "custom": 0 };
 const TASK_STATES = ["running", "done", "failed", "killed", "timeout"];
 const BOARD_STATES = ["in_progress", "review", "qa", "todo", "backlog", "blocked", "done", "dropped"];
 const OPEN = new Set(["todo", "backlog", "in_progress", "review", "qa"]);
@@ -15,7 +15,7 @@ let DATA = null, lastOk = 0, lastErr = "", tab = "overview";
 const openRows = new Set();
 const shown = new WeakMap();  // last HTML put in each element: no redraw (and no lost scroll or focus) when nothing changed
 const sorts = { tasks: ["start", -1], board: ["updated", -1] };
-const F = { project: [], agent: [], tstate: [], bstate: [], range: "24h", q: "" };
+const F = { project: [], agent: [], tstate: [], bstate: [], range: "24h", from: "", to: "", q: "" };
 
 // ---------- filters kept in the address and the browser ----------
 function loadState() {
@@ -25,7 +25,7 @@ function loadState() {
     if (s.f) for (const k of Object.keys(F)) if (k in s.f) F[k] = s.f[k];
     if (s.tab) tab = s.tab;
   } catch { /* defaults */ }
-  if (!RANGES[F.range]) F.range = "24h";
+  if (!(F.range in RANGES)) F.range = "24h";
 }
 function saveState() {
   const s = JSON.stringify({ f: F, tab });
@@ -54,7 +54,19 @@ function dur(a, b) {
   return m < 60 ? Math.round(m) + " min" : (m / 60).toFixed(1) + " h";
 }
 const st = (s) => `<span class="st ${esc(s)}">${esc(String(s).replace("_", " "))}</span>`;
-const since = () => now() - RANGES[F.range] * H;
+const dayMs = (d) => { const t = new Date(d + "T00:00").getTime(); return Number.isFinite(t) ? t : 0; };
+function since() {
+  if (F.range === "all") return 0;
+  if (F.range === "custom") return F.from ? dayMs(F.from) : 0;
+  return now() - RANGES[F.range] * H;
+}
+function until() { return F.range === "custom" && F.to ? dayMs(F.to) + 24 * H : Infinity; }
+const inWin = (t) => t >= since() && t < until();
+function rangeLabel() {
+  if (F.range === "all") return "all time";
+  if (F.range === "custom") return `${F.from || "start"} → ${F.to || "now"}`;
+  return F.range;
+}
 const has = (arr, v) => !arr.length || arr.includes(v);
 function match(...parts) {
   const q = F.q.trim().toLowerCase();
@@ -67,14 +79,14 @@ function tasks(opts = {}) {
   const from = since();
   return DATA.jobs.filter((j) => has(F.project, j.project) && has(F.agent, j.agent)
     && (opts.anyState || has(F.tstate, j.state))
-    && (j.state === "running" || (j.end || j.start) >= from)
+    && ((j.state === "running" && until() > now()) || inWin(j.end || j.start))
     && match(j.label, j.id, j.items.join(" "), j.model));
 }
 function items(opts = {}) {
   const from = since();
   return DATA.items.filter((i) => has(F.project, i.project) && has(F.agent, i.agent)
     && (opts.anyState || has(F.bstate, i.status))
-    && (OPEN.has(i.status) || i.status === "blocked" || i.since >= from || opts.allTime)
+    && (OPEN.has(i.status) || i.status === "blocked" || inWin(i.since) || opts.allTime)
     && match(i.title, i.id, i.note, i.ask));
 }
 // Why a blocked item waits (owner 2026-12-01: "190 tasks waiting for me?!"): only "action" is the owner's to do.
@@ -113,7 +125,7 @@ function actions(list) {
   }
   return [...m.values()];
 }
-const doneIn = (i, from, to = Infinity) => i.history.some(([s, t]) => s === "done" && t >= from && t < to);
+const doneIn = (i, from = since(), to = until()) => i.history.some(([s, t]) => s === "done" && t >= from && t < to);
 
 // ---------- header ----------
 function header() {
@@ -145,7 +157,7 @@ function options(key) {
   if (key === "bstate") BOARD_STATES.forEach((s) => c.set(s, 0));
   const from = since();
   for (const j of DATA.jobs) {
-    if (j.state !== "running" && (j.end || j.start) < from) continue;
+    if (j.state !== "running" && !inWin(j.end || j.start)) continue;
     if (key === "project") c.set(j.project, (c.get(j.project) || 0) + 1);
     if (key === "agent") c.set(j.agent, (c.get(j.agent) || 0) + 1);
     if (key === "tstate") c.set(j.state, (c.get(j.state) || 0) + 1);
@@ -153,7 +165,7 @@ function options(key) {
   for (const i of DATA.items) {
     if (key === "project" && !c.has(i.project)) c.set(i.project, 0);
     if (key === "agent" && i.agent !== "-" && !c.has(i.agent)) c.set(i.agent, 0);
-    if (key === "bstate" && (OPEN.has(i.status) || i.status === "blocked" || i.since >= from)) c.set(i.status, (c.get(i.status) || 0) + 1);
+    if (key === "bstate" && (OPEN.has(i.status) || i.status === "blocked" || inWin(i.since))) c.set(i.status, (c.get(i.status) || 0) + 1);
   }
   for (const v of F[key]) if (!c.has(v)) c.set(v, 0);
   const order = key === "tstate" ? TASK_STATES : key === "bstate" ? BOARD_STATES : null;
@@ -170,7 +182,9 @@ function filterBar() {
       ${opts.map(([v, n]) => `<label><input type="checkbox" value="${esc(v)}" ${sel.includes(v) ? "checked" : ""}> ${esc(LABELS[key](v))}${key === "project" && isHeld(v) ? '<span class="held">held</span>' : ""}<span class="cnt">${n || ""}</span></label>`).join("")}</div>`;
     if (shown.get(el) !== html) { el.innerHTML = html; shown.set(el, html); }
   });
-  $("#range").innerHTML = Object.keys(RANGES).map((r) => `<button data-r="${r}" class="${F.range === r ? "on" : ""}">${r}</button>`).join("");
+  const rb = Object.keys(RANGES).map((r) => `<button data-r="${r}" class="${F.range === r ? "on" : ""}">${{ all: "All", custom: "Custom" }[r] || r}</button>`).join("")
+    + (F.range === "custom" ? `<span class="dates"><input type="date" data-d="from" value="${esc(F.from)}"> → <input type="date" data-d="to" value="${esc(F.to)}"></span>` : "");
+  if (shown.get($("#range")) !== rb && !$("#range").contains(document.activeElement)) { $("#range").innerHTML = rb; shown.set($("#range"), rb); }
   if (document.activeElement !== $("#q")) $("#q").value = F.q;
   const chips = [];
   for (const k of ["project", "agent", "tstate", "bstate"]) for (const v of F[k]) chips.push(`<span class="chip">${esc({ project: "Project", agent: "Agent", tstate: "Task", bstate: "Board" }[k])}: ${esc(LABELS[k](v))}<button data-k="${k}" data-v="${esc(v)}" title="Remove">×</button></span>`);
@@ -194,10 +208,16 @@ function wireFilters() {
     const key = ms.dataset.key;
     setFilter(key, [...ms.querySelectorAll("input:checked")].map((i) => i.value));
   });
-  $("#range").addEventListener("click", (e) => { const r = e.target.dataset.r; if (r) { F.range = r; saveState(); render(); } });
+  $("#range").addEventListener("click", (e) => {
+    const r = e.target.dataset.r; if (!r) return;
+    F.range = r;
+    if (r === "custom" && !F.from) { const d = new Date(now() - 7 * 86400e3); F.from = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+    saveState(); render();
+  });
+  $("#range").addEventListener("change", (e) => { const k = e.target.dataset.d; if (k) { F[k] = e.target.value; saveState(); render(); } });
   let t;
   $("#q").addEventListener("input", (e) => { clearTimeout(t); t = setTimeout(() => { F.q = e.target.value; saveState(); render(); }, 200); });
-  $("#clear").addEventListener("click", () => { Object.assign(F, { project: [], agent: [], tstate: [], bstate: [], q: "" }); saveState(); render(); });
+  $("#clear").addEventListener("click", () => { Object.assign(F, { project: [], agent: [], tstate: [], bstate: [], q: "", range: "24h", from: "", to: "" }); saveState(); render(); });
   $("#chips").addEventListener("click", (e) => {
     const b = e.target.closest("button"); if (!b) return;
     if (b.dataset.k === "q") F.q = ""; else F[b.dataset.k] = F[b.dataset.k].filter((v) => v !== b.dataset.v);
@@ -227,7 +247,7 @@ function summary() {
     done: tsel.filter((j) => j.state === "done").length,
     bad: tsel.filter((j) => BAD.has(j.state)).length,
     tokens: tsel.reduce((a, j) => a + j.tokens, 0),
-    itemsDone: isel.filter((i) => doneIn(i, from)).length,
+    itemsDone: isel.filter((i) => doneIn(i)).length,
     left: isel.filter((i) => OPEN.has(i.status)).length,
     active: isel.filter((i) => ACTIVE.has(i.status)).length,
     blocked: isel.filter((i) => i.status === "blocked").length,
@@ -245,7 +265,7 @@ function groupTable(key, title) {
   for (const i of items()) {
     if (key === "agent" && i.agent === "-") continue;
     const r = g(i[key]);
-    if (doneIn(i, from)) r.idone++;
+    if (doneIn(i)) r.idone++;
     if (OPEN.has(i.status)) r.left++;
     if (ACTIVE.has(i.status)) r.active++;
     if (i.status === "blocked") r.blocked++;
@@ -259,10 +279,10 @@ function overview(s) {
   const run = tasks({ anyState: true }).filter((j) => j.state === "running");
   return `<div class="kpis">
     ${kpi(s.running, "running now", "run", "tstate=running", "tasks")}
-    ${kpi(s.done, `tasks done (${F.range})`, "ok", "tstate=done", "tasks")}
-    ${kpi(s.bad, `tasks failed / killed (${F.range})`, s.bad ? "bad" : "", "", "")}
-    ${kpi(fmtN(s.tokens), `tokens (${F.range})`)}
-    ${kpi(s.itemsDone, `board items done (${F.range})`, "ok", "bstate=done", "board")}
+    ${kpi(s.done, `tasks done (${rangeLabel()})`, "ok", "tstate=done", "tasks")}
+    ${kpi(s.bad, `tasks failed / killed (${rangeLabel()})`, s.bad ? "bad" : "", "", "")}
+    ${kpi(fmtN(s.tokens), `tokens (${rangeLabel()})`)}
+    ${kpi(s.itemsDone, `board items done (${rangeLabel()})`, "ok", "bstate=done", "board")}
     ${kpi(s.left, "items left to do", "warn", "", "")}
     ${kpi(s.active, "in progress / review / QA", "run", "bstate=in_progress", "board")}
     ${kpi(s.blocked, "blocked", s.blocked ? "bad" : "", "bstate=blocked", "board")}
@@ -272,10 +292,16 @@ function overview(s) {
   <div class="grid2">${groupTable("project", "By project")}${groupTable("agent", "By agent")}</div>`;
 }
 function hourly() {
-  const hours = Math.min(RANGES[F.range], 168), end = Math.ceil(now() / H) * H, start = end - hours * H;
+  // up to 7 days: one bar per hour; longer: one bar per (local) day
+  const first = Math.min(now(), ...DATA.jobs.map((j) => j.start || now()));
+  const lo = Math.max(since(), first - H), hi = Math.min(until(), now() + 1);
+  const daily = hi - lo > 7 * 24 * H, step = daily ? 24 * H : H;
+  const floorDay = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+  const start = daily ? floorDay(lo) : Math.floor(lo / H) * H, end = daily ? floorDay(hi) + 24 * H : Math.ceil(hi / H) * H;
+  const hours = Math.round((end - start) / H);
   const b = [];
-  for (let t = start; t < end; t += H) b.push({ t, started: 0, done: 0, bad: 0, tok: 0, idone: 0, iblock: 0, pts: 0, projects: new Map() });
-  const at = (ms) => (ms >= start && ms < end ? b[Math.floor((ms - start) / H)] : null);
+  for (let t = start; t < end; t += step) b.push({ t, started: 0, done: 0, bad: 0, tok: 0, idone: 0, iblock: 0, pts: 0, projects: new Map() });
+  const at = (ms) => (ms >= Math.max(start, since()) && ms < Math.min(end, until()) ? b[Math.floor((ms - start) / step)] : null);
   for (const j of tasks()) {
     const s = at(j.start); if (s) s.started++;
     const e = j.state !== "running" && at(j.end);
@@ -285,16 +311,16 @@ function hourly() {
   const smp = DATA.budget.samples || [];
   for (let k = 1; k < smp.length; k++) { const d = smp[k][1] - smp[k - 1][1], x = at(smp[k][0]); if (x && d > 0 && d < 20) x.pts += d; }
   const max = Math.max(1, ...b.map((x) => x.done + x.bad));
-  const step = Math.max(1, Math.ceil(b.length / 24));
-  const bars = b.map((x) => `<div class="b" title="${esc(fmtT(x.t))}–${pad(new Date(x.t + H).getHours())}:00 · done ${x.done}, failed ${x.bad}, started ${x.started}, items done ${x.idone}"><i class="d" style="height:${(x.done / max) * 100}%"></i><i class="f" style="height:${(x.bad / max) * 100}%"></i></div>`).join("");
-  const xl = b.map((x, k) => `<span>${k % step === 0 ? pad(new Date(x.t).getHours()) : ""}</span>`).join("");
+  const lab = Math.max(1, Math.ceil(b.length / 24));
+  const bars = b.map((x) => `<div class="b" title="${esc(daily ? new Date(x.t).toDateString().slice(0, 10) : fmtT(x.t) + "–" + pad(new Date(x.t + H).getHours()) + ":00")} · done ${x.done}, failed ${x.bad}, started ${x.started}, items done ${x.idone}"><i class="d" style="height:${(x.done / max) * 100}%"></i><i class="f" style="height:${(x.bad / max) * 100}%"></i></div>`).join("");
+  const xl = b.map((x, k) => `<span>${(daily ? k % lab === 0 : b.length > 48 ? new Date(x.t).getHours() === 0 : k % lab === 0) ? (daily || b.length > 48 ? new Date(x.t).getDate() + " " + new Date(x.t).toLocaleString("en", { month: "short" }) : pad(new Date(x.t).getHours())) : ""}</span>`).join("");
   const tot = b.reduce((a, x) => ({ s: a.s + x.started, d: a.d + x.done, f: a.f + x.bad, t: a.t + x.tok, i: a.i + x.idone, p: a.p + x.pts }), { s: 0, d: 0, f: 0, t: 0, i: 0, p: 0 });
-  const rows = b.slice().reverse().filter((x) => x.started || x.done || x.bad || x.idone || x.iblock || x.pts).map((x) => `<tr><td>${esc(fmtT(x.t))}–${pad(new Date(x.t + H).getHours())}:00</td><td class="num">${x.started || ""}</td><td class="num">${x.done || ""}</td><td class="num">${x.bad || ""}</td><td class="num">${x.tok ? fmtN(x.tok) : ""}</td><td class="num">${x.idone || ""}</td><td class="num">${x.iblock || ""}</td><td class="num">${x.pts ? x.pts.toFixed(1) : ""}</td><td class="mut">${esc([...x.projects.entries()].sort((a, c) => c[1] - a[1]).map(([p, n]) => `${p} ${n}`).join(", "))}</td></tr>`).join("");
-  return `<div class="card"><h3>Tasks finished per hour <small>· last ${hours} h · totals: ${tot.d} done, ${tot.f} failed, ${tot.s} started, ${fmtN(tot.t)} tokens, ${tot.i} board items done, ${tot.p.toFixed(1)} budget points</small></h3>
+  const rows = b.slice().reverse().filter((x) => x.started || x.done || x.bad || x.idone || x.iblock || x.pts).map((x) => `<tr><td>${esc(daily ? new Date(x.t).toDateString().slice(0, 10) : fmtT(x.t) + "–" + pad(new Date(x.t + H).getHours()) + ":00")}</td><td class="num">${x.started || ""}</td><td class="num">${x.done || ""}</td><td class="num">${x.bad || ""}</td><td class="num">${x.tok ? fmtN(x.tok) : ""}</td><td class="num">${x.idone || ""}</td><td class="num">${x.iblock || ""}</td><td class="num">${x.pts ? x.pts.toFixed(1) : ""}</td><td class="mut">${esc([...x.projects.entries()].sort((a, c) => c[1] - a[1]).map(([p, n]) => `${p} ${n}`).join(", "))}</td></tr>`).join("");
+  return `<div class="card"><h3>Tasks finished per ${daily ? "day" : "hour"} <small>· ${esc(rangeLabel())} · totals: ${tot.d} done, ${tot.f} failed, ${tot.s} started, ${fmtN(tot.t)} tokens, ${tot.i} board items done, ${tot.p.toFixed(1)} budget points</small></h3>
     <div class="legend"><span><i style="background:var(--ok)"></i>done</span><span><i style="background:var(--bad)"></i>failed / killed</span></div>
     <div class="chart">${bars}</div><div class="xlab">${xl}</div></div>
-    <div class="card"><h3>Hour by hour <small>· newest first, empty hours hidden · budget points are for the whole team (weekly-limit %)</small></h3>
-    ${rows ? `<table><tr><th>Hour</th><th class="num">Started</th><th class="num">Done</th><th class="num">Failed</th><th class="num">Tokens</th><th class="num">Items done</th><th class="num">Items blocked</th><th class="num">Budget pts</th><th>Projects (tasks finished)</th></tr>${rows}</table>` : '<div class="empty">No activity in this range.</div>'}</div>`;
+    <div class="card"><h3>${daily ? "Day by day" : "Hour by hour"} <small>· newest first, empty hours hidden · budget points are for the whole team (weekly-limit %)</small></h3>
+    ${rows ? `<table><tr><th>${daily ? "Day" : "Hour"}</th><th class="num">Started</th><th class="num">Done</th><th class="num">Failed</th><th class="num">Tokens</th><th class="num">Items done</th><th class="num">Items blocked</th><th class="num">Budget pts</th><th>Projects (tasks finished)</th></tr>${rows}</table>` : '<div class="empty">No activity in this range.</div>'}</div>`;
 }
 function sortBy(list, t) {
   const [k, d] = sorts[t];
@@ -314,7 +340,7 @@ function taskTable(list, sortable = true) {
 }
 function tasksView() {
   const list = tasks();
-  return `<div class="card"><h3>Tasks <small>· ${list.length} · running ones always shown, others ended in the last ${F.range} · click a row for the brief and the result</small></h3>${list.length ? taskTable(list) : '<div class="empty">No task with these filters.</div>'}</div>`;
+  return `<div class="card"><h3>Tasks <small>· ${list.length} · running ones always shown, others ended in ${rangeLabel()} · click a row for the brief and the result</small></h3>${list.length ? taskTable(list) : '<div class="empty">No task with these filters.</div>'}</div>`;
 }
 function boardView() {
   const list = sortBy(items(), "board");
@@ -323,7 +349,7 @@ function boardView() {
     return `<tr class="row" data-id="${id}"><td class="mut">${esc(i.id)}</td><td>${esc(i.project)}${isHeld(i.project) ? '<span class="held">held</span>' : ""}</td><td>${st(i.status)}</td><td>${esc(i.agent)}</td><td>${esc(i.priority)}</td><td>${esc(i.title)}</td><td class="mut">${ago(i.updated)}</td><td class="mut">${esc(i.note.slice(0, 140))}</td></tr>`
       + (o ? `<tr class="det"><td colspan="8">${i.ask ? `<b>Waiting for you:</b> ${esc(i.ask)}\n` : ""}<b>Latest note:</b> ${esc(i.note)}\n<b>History:</b> ${esc(i.history.map(([s, t]) => `${fmtT(t)} → ${s}`).join(" · "))}\n<b>Created:</b> ${esc(fmtT(i.created))}</td></tr>` : "");
   }).join("");
-  return `<div class="card"><h3>Board items <small>· ${list.length} · open and blocked items always shown, done and dropped ones from the last ${F.range} · click a row for the history</small></h3>
+  return `<div class="card"><h3>Board items <small>· ${list.length} · open and blocked items always shown, done and dropped ones from ${rangeLabel()} · click a row for the history</small></h3>
     ${list.length ? `<table><tr>${th("board", "id", "ID")}${th("board", "project", "Project")}${th("board", "status", "Status")}${th("board", "agent", "Agent")}${th("board", "priority", "Priority")}${th("board", "title", "Item")}${th("board", "updated", "Updated")}<th>Latest note</th></tr>${rows}</table>` : '<div class="empty">No item with these filters.</div>'}</div>`;
 }
 function needsView() {

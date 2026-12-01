@@ -64,8 +64,7 @@ def jobs_of(jobs_state, now):
     for key, j in (jobs_state.get("jobs") or {}).items():
         start = ms(j.get("spawnedAt"))
         state = job_state(j)
-        if start < since and state != "running":
-            continue
+        texts = start >= since or state == "running"   # every task is listed (the "All" range); briefs and results for the last 14 days
         items = j.get("items") or []
         out.append({
             "id": str(j.get("short") or key)[-8:],
@@ -80,9 +79,9 @@ def jobs_of(jobs_state, now):
             "last": ms(j.get("lastActivityAt")),
             "tokens": int(float(j.get("usedTokens") or 0)),
             "items": [str(i) for i in items][:20] if isinstance(items, list) else [],
-            "brief": str(j.get("brief") or "")[:500],
-            "result": str(j.get("resultText") or "")[:700],
-            "error": str(j.get("error") or "")[:400],
+            "brief": str(j.get("brief") or "")[:500] if texts else "",
+            "result": str(j.get("resultText") or "")[:700] if texts else "",
+            "error": str(j.get("error") or "")[:400] if texts else "",
         })
     out.sort(key=lambda r: r["start"], reverse=True)
     return out

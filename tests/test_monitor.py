@@ -20,7 +20,8 @@ class MonitorTest(unittest.TestCase):
             "d": {"short": "d1", "label": "ai: x", "project": "ai", "agentId": "qa", "spawnedAt": (NOW - 100) * 1000, "endedAt": NOW * 1000, "outcome": "killed"},
         }}
         rows = {r["id"]: r for r in monitor.jobs_of(js, NOW)}
-        self.assertEqual(set(rows), {"a1", "b1", "d1"})               # older than 14 days left out
+        self.assertEqual(set(rows), {"a1", "b1", "c1", "d1"})         # every task, for the "All" range
+        self.assertEqual(rows["c1"]["brief"], "")                     # texts only for the last 14 days
         self.assertEqual((rows["a1"]["state"], rows["a1"]["project"], rows["a1"]["model"], rows["a1"]["tokens"]), ("done", "ai", "sonnet-5-5", 1200))
         self.assertEqual((rows["b1"]["state"], rows["b1"]["project"]), ("running", "team"))
         self.assertEqual(rows["d1"]["state"], "killed")
