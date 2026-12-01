@@ -6,6 +6,7 @@ starts anything. Every minute it writes data.json next to the page (monitor/inde
 they change); the page fetches data.json every 15 seconds and keeps the owner's filters.
 """
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -165,8 +166,12 @@ def build(now=None, held=()):
 def publish(out_dir, data):
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    # index.html names its script and style by content, so a browser or a cache never mixes an old file with a new one
+    ver = hashlib.sha1("".join((ASSETS / n).read_text() for n in ASSET_FILES if n != "index.html").encode()).hexdigest()[:10]
     for name in ASSET_FILES:
         src = (ASSETS / name).read_text()
+        if name == "index.html":
+            src = src.replace("app.css?v=1", f"app.css?v={ver}").replace("app.js?v=1", f"app.js?v={ver}")
         dst = out / name
         if not dst.exists() or dst.read_text() != src:
             watch.write_atomic(dst, src)

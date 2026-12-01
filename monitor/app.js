@@ -272,7 +272,7 @@ function groupTable(key, title) {
   }
   const list = [...rows.values()].sort((a, b) => b.run - a.run || b.done + b.bad - (a.done + a.bad) || b.left - a.left);
   if (!list.length) return `<div class="card"><h3>${title}</h3><div class="empty">Nothing with these filters.</div></div>`;
-  return `<div class="card"><h3>${title} <small>· click a row to filter</small></h3><table><tr><th>${key === "project" ? "Project" : "Agent"}</th><th class="num">Running</th><th class="num">Tasks done</th><th class="num">Failed</th><th class="num">Tokens</th><th class="num">Items done</th><th class="num">Left</th><th class="num">Blocked</th><th>Last activity</th></tr>
+  return `<div class="card"><h3>${title} <small>· click a row to filter</small></h3><table class="t-group"><tr><th>${key === "project" ? "Project" : "Agent"}</th><th class="num">Running</th><th class="num">Tasks done</th><th class="num">Failed</th><th class="num">Tokens</th><th class="num">Items done</th><th class="num">Left</th><th class="num">Blocked</th><th>Last activity</th></tr>
     ${list.map((r) => `<tr class="link" data-filter="${key}=${esc(r.k)}" style="cursor:pointer"><td>${esc(r.k)}${key === "project" && isHeld(r.k) ? '<span class="held">held</span>' : ""}</td><td class="num">${r.run || ""}</td><td class="num">${r.done || ""}</td><td class="num">${r.bad || ""}</td><td class="num">${r.tok ? fmtN(r.tok) : ""}</td><td class="num">${r.idone || ""}</td><td class="num">${r.left || ""}</td><td class="num">${r.blocked || ""}</td><td class="mut">${ago(r.last)}</td></tr>`).join("")}</table></div>`;
 }
 function overview(s) {
@@ -320,7 +320,7 @@ function hourly() {
     <div class="legend"><span><i style="background:var(--ok)"></i>done</span><span><i style="background:var(--bad)"></i>failed / killed</span></div>
     <div class="chart">${bars}</div><div class="xlab">${xl}</div></div>
     <div class="card"><h3>${daily ? "Day by day" : "Hour by hour"} <small>· newest first, empty hours hidden · budget points are for the whole team (weekly-limit %)</small></h3>
-    ${rows ? `<table><tr><th>${daily ? "Day" : "Hour"}</th><th class="num">Started</th><th class="num">Done</th><th class="num">Failed</th><th class="num">Tokens</th><th class="num">Items done</th><th class="num">Items blocked</th><th class="num">Budget pts</th><th>Projects (tasks finished)</th></tr>${rows}</table>` : '<div class="empty">No activity in this range.</div>'}</div>`;
+    ${rows ? `<table class="t-hours"><tr><th>${daily ? "Day" : "Hour"}</th><th class="num">Started</th><th class="num">Done</th><th class="num">Failed</th><th class="num">Tokens</th><th class="num">Items done</th><th class="num">Items blocked</th><th class="num">Budget pts</th><th>Projects (tasks finished)</th></tr>${rows}</table>` : '<div class="empty">No activity in this range.</div>'}</div>`;
 }
 function sortBy(list, t) {
   const [k, d] = sorts[t];
@@ -332,7 +332,7 @@ function taskTable(list, sortable = true) {
   const head = sortable
     ? `<tr>${th("tasks", "start", "Started")}${th("tasks", "project", "Project")}${th("tasks", "agent", "Agent")}${th("tasks", "label", "Task")}${th("tasks", "model", "Model / effort")}${th("tasks", "state", "Status")}${th("tasks", "end", "Took")}${th("tasks", "tokens", "Tokens", true)}</tr>`
     : "<tr><th>Started</th><th>Project</th><th>Agent</th><th>Task</th><th>Model / effort</th><th>Status</th><th>Running for</th><th class=num>Tokens</th></tr>";
-  return `<table>${head}${list.slice(0, 500).map((j) => {
+  return `<table class="t-tasks">${head}${list.slice(0, 500).map((j) => {
     const id = "j" + j.id, o = openRows.has(id);
     return `<tr class="row" data-id="${id}"><td>${esc(fmtT(j.start))}</td><td>${esc(j.project)}</td><td>${esc(j.agent)}</td><td>${esc(j.label)}</td><td class="mut">${esc(j.model)} · ${esc(j.effort)}</td><td>${st(j.state)}</td><td>${dur(j.start, j.end)}</td><td class="num">${j.tokens ? fmtN(j.tokens) : ""}</td></tr>`
       + (o ? `<tr class="det"><td colspan="8">${j.items.length ? `<b>Board items:</b> ${esc(j.items.join(", "))}\n` : ""}${j.error ? `<b>Error:</b> ${esc(j.error)}\n` : ""}${j.result ? `<b>Result:</b>\n${esc(j.result)}\n` : ""}<b>Brief:</b>\n${esc(j.brief)}</td></tr>` : "");
@@ -350,7 +350,7 @@ function boardView() {
       + (o ? `<tr class="det"><td colspan="8">${i.ask ? `<b>Waiting for you:</b> ${esc(i.ask)}\n` : ""}<b>Latest note:</b> ${esc(i.note)}\n<b>History:</b> ${esc(i.history.map(([s, t]) => `${fmtT(t)} → ${s}`).join(" · "))}\n<b>Created:</b> ${esc(fmtT(i.created))}</td></tr>` : "");
   }).join("");
   return `<div class="card"><h3>Board items <small>· ${list.length} · open and blocked items always shown, done and dropped ones from ${rangeLabel()} · click a row for the history</small></h3>
-    ${list.length ? `<table><tr>${th("board", "id", "ID")}${th("board", "project", "Project")}${th("board", "status", "Status")}${th("board", "agent", "Agent")}${th("board", "priority", "Priority")}${th("board", "title", "Item")}${th("board", "updated", "Updated")}<th>Latest note</th></tr>${rows}</table>` : '<div class="empty">No item with these filters.</div>'}</div>`;
+    ${list.length ? `<table class="t-board"><tr>${th("board", "id", "ID")}${th("board", "project", "Project")}${th("board", "status", "Status")}${th("board", "agent", "Agent")}${th("board", "priority", "Priority")}${th("board", "title", "Item")}${th("board", "updated", "Updated")}<th>Latest note</th></tr>${rows}</table>` : '<div class="empty">No item with these filters.</div>'}</div>`;
 }
 function needsView() {
   const list = items({ anyState: true }).filter((i) => i.status === "blocked");
