@@ -77,6 +77,42 @@ function items(opts = {}) {
     && (OPEN.has(i.status) || i.status === "blocked" || i.since >= from || opts.allTime)
     && match(i.title, i.id, i.note, i.ask));
 }
+// Why a blocked item waits (owner 2026-12-01: "190 tasks waiting for me?!"): only "action" is the owner's to do.
+function why(i) {
+  const n = (i.ask || i.note || "").toLowerCase();
+  if (isHeld(i.project)) return "paused";
+  if (/freeze/.test(n)) return "freeze";
+  if (/^external wait|not an owner (account )?step/.test(n)) return "external";
+  if (/^owner hold/.test(n)) return "hold";
+  return i.ask ? "action" : "other";
+}
+const WHY = { action: "Needs your action", freeze: "Waits for the freeze to end (2 Dec 05:00 UTC)", hold: "On hold (no question for you)",
+  paused: "Projects you paused", external: "Waiting on something outside the team", other: "Blocked, no reason written" };
+// The same ask written on several items is one thing to do.
+const askKey = (i) => (i.ask || "").toLowerCase().replace(/^(owner action:\s*)?(owner( money| account)?:?\s*)/, "").replace(/[^a-z ]/g, "").split(" ").filter((w) => w.length > 3).slice(0, 6).join(" ");
+// Asks that are one thing for the owner, however many items and words they come in.
+const TOPICS = [
+  [/team chrome|19222|owner'?s laptop|owner laptop|the laptop/, "Turn on your laptop with the Team Chrome window open"],
+  [/zarinpal/, "Zarinpal: send the merchant ID / fill the identity form"],
+  [/\$4\.99|real .{0,20}(payment|purchase|order)|credit pack|stars purchase|credited hub payment/, "Make one real test payment"],
+  [/zoho campaigns plan|campaigns view|campaigns plan/, "Zoho Campaigns: pick and buy the plan"],
+  [/national id|sheba|shaba/, "Iranian mobile + national ID + Sheba for the ad networks"],
+  [/\/revoke/, "BotFather /revoke from your Telegram"],
+  [/token-guard|git am |push commit|guard\/team patches|lib\/watch\.py/, "Team repo: pushes and patches waiting for the operator"],
+];
+function topicOf(i) {
+  const n = (i.ask || "").toLowerCase();
+  for (const [re, t] of TOPICS) if (re.test(n)) return t;
+  return "";
+}
+function actions(list) {
+  const m = new Map();
+  for (const i of list.filter((x) => x.status === "blocked" && why(x) === "action")) {
+    const k = topicOf(i) || i.project + "|" + askKey(i);
+    (m.get(k) || m.set(k, []).get(k)).push(i);
+  }
+  return [...m.values()];
+}
 const doneIn = (i, from, to = Infinity) => i.history.some(([s, t]) => s === "done" && t >= from && t < to);
 
 // ---------- header ----------
@@ -195,7 +231,7 @@ function summary() {
     left: isel.filter((i) => OPEN.has(i.status)).length,
     active: isel.filter((i) => ACTIVE.has(i.status)).length,
     blocked: isel.filter((i) => i.status === "blocked").length,
-    needs: isel.filter((i) => i.status === "blocked" && i.ask).length,
+    needs: actions(isel).length,
   };
 }
 function groupTable(key, title) {
@@ -230,7 +266,7 @@ function overview(s) {
     ${kpi(s.left, "items left to do", "warn", "", "")}
     ${kpi(s.active, "in progress / review / QA", "run", "bstate=in_progress", "board")}
     ${kpi(s.blocked, "blocked", s.blocked ? "bad" : "", "bstate=blocked", "board")}
-    ${kpi(s.needs, "waiting for you", s.needs ? "bad" : "", "", "")}
+    ${kpi(s.needs, "things only you can do", s.needs ? "bad" : "", "", "")}
   </div>
   <div class="card"><h3>Running now <small>· ${run.length} task(s), at most 3 at once</small></h3>${run.length ? taskTable(run, false) : '<div class="empty">No task is running.</div>'}</div>
   <div class="grid2">${groupTable("project", "By project")}${groupTable("agent", "By agent")}</div>`;
@@ -292,12 +328,18 @@ function boardView() {
 }
 function needsView() {
   const list = items({ anyState: true }).filter((i) => i.status === "blocked");
-  const withAsk = list.filter((i) => i.ask), without = list.filter((i) => !i.ask);
   const order = { urgent: 0, high: 1, normal: 2, low: 3 };
-  const card = (i) => `<div class="ask"><div class="t">${esc(i.title)}</div><div>${esc(i.ask || i.note || "(no reason written)")}</div><div class="m">${esc(i.project)} · ${esc(i.id)} · ${esc(i.priority)} · blocked ${ago(i.since || i.updated)}${isHeld(i.project) ? " · held project" : ""}</div></div>`;
-  const by = (l) => l.sort((a, b) => (order[a.priority] ?? 4) - (order[b.priority] ?? 4) || b.updated - a.updated);
-  return `<div class="card"><h3>Waiting for your answer <small>· ${withAsk.length} · reply in the coordinator chat with the item ID</small></h3>${withAsk.length ? by(withAsk).map(card).join("") : '<div class="empty">Nothing waits for you.</div>'}</div>
-    <div class="card"><h3>Blocked for another reason <small>· ${without.length}</small></h3>${without.length ? by(without).map(card).join("") : '<div class="empty">None.</div>'}</div>`;
+  const meta = (i) => `${esc(i.project)} · ${esc(i.id)} · ${esc(i.priority)} · blocked ${ago(i.since || i.updated)}`;
+  const acts = actions(list).sort((a, b) => b.length - a.length || (order[a[0].priority] ?? 4) - (order[b[0].priority] ?? 4));
+  const actHtml = acts.map((g) => `<div class="ask"><div class="t">${esc(topicOf(g[0]) || g[0].ask)}</div>${topicOf(g[0]) ? `<div class="m">${esc(g[0].ask.slice(0, 220))}</div>` : ""}<div class="m">${g.length > 1 ? `<b>${g.length} items wait on this (${esc([...new Set(g.map((i) => i.project))].join(", "))})</b> · ` : ""}${g.map((i) => esc(i.title)).slice(0, 4).join(" · ")}${g.length > 4 ? " …" : ""}</div><div class="m">${meta(g[0])}</div></div>`).join("");
+  const rest = ["freeze", "hold", "paused", "external", "other"].map((k) => {
+    const l = list.filter((i) => why(i) === k);
+    if (!l.length) return "";
+    const by = new Map(); l.forEach((i) => by.set(i.project, (by.get(i.project) || 0) + 1));
+    return `<tr><td>${esc(WHY[k])}</td><td class="num">${l.length}</td><td class="mut">${esc([...by].map(([p, n]) => p + " " + n).join(", "))}</td></tr>`;
+  }).join("");
+  return `<div class="card"><h3>Only you can do these <small>· ${acts.length} · the same ask on several items is shown once · reply in the coordinator chat</small></h3>${actHtml || '<div class="empty">Nothing waits for you.</div>'}</div>
+    <div class="card"><h3>Blocked, but not waiting for you <small>· see each one in the Board tab (status: blocked)</small></h3>${rest ? `<table><tr><th>Why</th><th class="num">Items</th><th>Projects</th></tr>${rest}</table>` : '<div class="empty">None.</div>'}</div>`;
 }
 
 // ---------- render loop ----------
