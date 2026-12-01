@@ -13,6 +13,7 @@ const POLL_MS = 15000;
 
 let DATA = null, lastOk = 0, lastErr = "", tab = "overview";
 const openRows = new Set();
+const shown = new WeakMap();  // last HTML put in each element: no redraw (and no lost scroll or focus) when nothing changed
 const sorts = { tasks: ["start", -1], board: ["updated", -1] };
 const F = { project: [], agent: [], tstate: [], bstate: [], range: "24h", q: "" };
 
@@ -131,7 +132,7 @@ function filterBar() {
     const html = `<button class="${sel.length ? "on" : ""}">${esc(label)}: ${esc(text)} ▾</button>
       <div class="menu" ${menuOpen ? "" : "hidden"}><div class="acts"><a data-all>All</a><a data-none>Clear</a></div>
       ${opts.map(([v, n]) => `<label><input type="checkbox" value="${esc(v)}" ${sel.includes(v) ? "checked" : ""}> ${esc(LABELS[key](v))}${key === "project" && isHeld(v) ? '<span class="held">held</span>' : ""}<span class="cnt">${n || ""}</span></label>`).join("")}</div>`;
-    if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
+    if (shown.get(el) !== html) { el.innerHTML = html; shown.set(el, html); }
   });
   $("#range").innerHTML = Object.keys(RANGES).map((r) => `<button data-r="${r}" class="${F.range === r ? "on" : ""}">${r}</button>`).join("");
   if (document.activeElement !== $("#q")) $("#q").value = F.q;
@@ -311,7 +312,7 @@ function render() {
   $("#b-needs").textContent = s.needs || "";
   const html = tab === "hourly" ? hourly() : tab === "tasks" ? tasksView() : tab === "board" ? boardView() : tab === "needs" ? needsView() : overview(s);
   const main = $("#main");
-  if (main.dataset.html !== html) { main.innerHTML = html; main.dataset.html = html; }
+  if (shown.get(main) !== html) { main.innerHTML = html; shown.set(main, html); }
 }
 async function refresh() {
   try {
