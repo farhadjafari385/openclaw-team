@@ -143,6 +143,67 @@ class RunTest(unittest.TestCase):
         self.assertEqual(self.restarts, [])
 
 
+class FrozenTest(unittest.TestCase):
+    """2026-12-01: the gateway froze for 92 minutes (no log, no Telegram, no HTTP) and the heal did nothing."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+        self.sdir = self.home / ".openclaw" / "token-guard-state"
+        self.sdir.mkdir(parents=True)
+        self.logs = self.home / "logs"
+        self.logs.mkdir()
+        self.sent, self.restarts = [], []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def go(self, now, answered, age=3600, flag=False):
+        if flag:
+            (self.sdir / "maintenance").touch()
+        return heal.run(self.sent.append, home=self.home, log_dir=str(self.logs), now=now, restart=lambda: self.restarts.append(now),
+                        sleep=lambda s: None, deploy_running=False, probe=lambda: answered, gateway_age=lambda: age)
+
+    def test_no_answer_for_10_minutes_restarts_once_and_tells_the_owner(self):
+        for m in (0, 2, 4, 6, 8):
+            self.assertEqual(self.go(T0 + m * 60, False)["action"], "none")
+        self.assertEqual(self.restarts, [])
+        self.assertEqual(self.go(T0 + 600, False)["action"], "restart_frozen")
+        self.assertEqual(self.restarts, [T0 + 600])
+        self.assertIn("OpenClaw froze", self.sent[-1])
+        # right after: the new start is in its grace, then answers; no second restart
+        self.assertEqual(self.go(T0 + 720, False, age=60)["action"], "none")
+        self.assertEqual(self.go(T0 + 1800, True)["action"], "none")
+        self.assertEqual(self.restarts, [T0 + 600])
+
+    def test_an_answer_resets_the_count(self):
+        self.go(T0, False)
+        self.go(T0 + 540, False)
+        self.go(T0 + 560, True)
+        self.assertEqual(self.go(T0 + 700, False)["action"], "none")
+        self.assertEqual(self.go(T0 + 1250, False)["action"], "none")
+        self.assertEqual(self.go(T0 + 1300, False)["action"], "restart_frozen")
+
+    def test_a_stopped_gateway_a_start_or_a_deploy_is_not_frozen(self):
+        for m in range(0, 40, 2):
+            self.assertEqual(self.go(T0 + m * 60, False, age=None)["action"], "none")     # stopped (budget stop)
+            self.assertEqual(self.go(T0 + m * 60, False, age=300)["action"], "none")      # starting
+        for m in range(0, 40, 2):
+            self.assertEqual(self.go(T0 + 3000 + m * 60, False, flag=True)["action"], "none")   # a deploy's flag
+        self.assertEqual(self.restarts, [])
+
+    def test_three_frozen_restarts_in_six_hours_go_to_the_operator(self):
+        t = T0
+        for _ in range(3):
+            self.go(t, False)
+            self.assertEqual(self.go(t + 600, False)["action"], "restart_frozen")
+            t += 1900
+        self.go(t, False)
+        self.assertEqual(self.go(t + 600, False)["action"], "escalate_frozen")
+        self.assertEqual(len(self.restarts), 3)
+        self.assertIn("stopped restarting", self.sent[-1])
+
+
 class WiringTest(unittest.TestCase):
     def test_the_check_runs_every_2_minutes_as_its_own_unit(self):
         import teamlib

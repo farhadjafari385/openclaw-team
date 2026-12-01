@@ -6,6 +6,13 @@ Gateway, run openclaw doctor --fix ... and restart"; later the same with "databa
 first time, 45 minutes the second. The database itself was fine (doctor --session-sqlite inspect: no
 issues); a restart cleared it both times. This check finds that state in the gateway log and does the
 same restart, once nothing is running, at most once per 30 minutes and 3 times in 6 hours.
+
+It also restarts a frozen gateway. On 2026-12-01 the gateway's event loop stalled for minutes at a time from 05:50 UTC
+and then stopped for good at 06:16 UTC: the process spun at 133% CPU with 3.1 GB, logged nothing, and answered no
+Telegram message and no HTTP request for 92 minutes, while this check saw no lock and did nothing. Now each run asks
+the gateway's own /health; when it has not answered for FROZEN_MIN minutes in a row (known stalls ended within 5.5),
+outside the first STARTUP_GRACE_MIN minutes of a start and outside a deploy, the gateway restarts at once: its running
+tasks are frozen with it. Same limits: once per 30 minutes, 3 times in 6 hours, then the operator is told.
 """
 import datetime
 import glob
@@ -35,6 +42,9 @@ COOLDOWN_MIN = 30
 MAX_PER_6H = 3
 FRESH_MIN = 15  # a lock is acted on only while it is still being logged
 FLAG_HOLD_MIN = 30  # the guard honours the maintenance flag this long after its last touch
+FROZEN_MIN = 10  # no answer from /health this long in a row = frozen
+PROBE_TIMEOUT_S = 60
+STARTUP_GRACE_MIN = 20  # a start takes 6 to 12 minutes and answers slowly at first
 
 
 def events(lines):
@@ -90,6 +100,56 @@ def decide(evs, now, running, state, flag_age_s=None, deploy_running=False):
     return {"action": "restart", "agents": agents, "since": since}
 
 
+def decide_frozen(answered, now, state, gateway_age_s, flag_age_s=None, deploy_running=False):
+    """Whether a running gateway is frozen. answered: the /health probe got any HTTP answer.
+    Keeps state["noAnswerSince"]; never acts on a stopped gateway, a start or a deploy."""
+    if answered or gateway_age_s is None or gateway_age_s < STARTUP_GRACE_MIN * 60:
+        state.pop("noAnswerSince", None)
+        return {"action": "none"}
+    ours = bool(state.get("flagSetAt"))
+    if flag_age_s is not None and not ours and (deploy_running or flag_age_s < FLAG_HOLD_MIN * 60):
+        state.pop("noAnswerSince", None)
+        return {"action": "none", "why": "a deploy is restarting the gateway"}
+    since = state.setdefault("noAnswerSince", now)
+    if now - since < FROZEN_MIN * 60:
+        return {"action": "none", "why": f"no answer for {(now - since) / 60:.0f} min", "since": since}
+    heals = [h for h in state.get("heals", []) if now - h < 6 * 3600]
+    if heals and now - max(heals) < COOLDOWN_MIN * 60:
+        return {"action": "none", "why": "restarted less than 30 minutes ago", "since": since}
+    if len(heals) >= MAX_PER_6H:
+        return {"action": "escalate_frozen", "since": since}
+    return {"action": "restart_frozen", "since": since}
+
+
+def _gateway_port(home):
+    try:
+        return int(json.loads((Path(home) / ".openclaw" / "openclaw.json").read_text()).get("gateway", {}).get("port") or 18789)
+    except (OSError, ValueError, TypeError):
+        return 18789
+
+
+def _probe(home):
+    """True when the gateway answers HTTP at all (any status), within PROBE_TIMEOUT_S."""
+    try:
+        r = subprocess.run(["curl", "-sS", "-m", str(PROBE_TIMEOUT_S), "-o", "/dev/null", "-w", "%{http_code}",
+                            f"http://127.0.0.1:{_gateway_port(home)}/health"], capture_output=True, text=True, timeout=PROBE_TIMEOUT_S + 15)
+        return r.stdout.strip() not in ("", "000")
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _gateway_age_s():
+    try:
+        pid = subprocess.run(["systemctl", "--user", "show", "-p", "MainPID", "--value", "openclaw-gateway"],
+                             capture_output=True, text=True, timeout=30).stdout.strip()
+        if not pid or pid == "0":
+            return None
+        out = subprocess.run(["ps", "-o", "etimes=", "-p", pid], capture_output=True, text=True, timeout=30).stdout.strip()
+        return int(out) if out.isdigit() else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def hhmm(t):
     return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%H:%M")
 
@@ -116,7 +176,10 @@ def _deploy_running():
     return any(re.match(r"^(/bin/|/usr/bin/)?bash \S*(team-deploy\.sh|run-deploy)\b", l) for l in out.splitlines())
 
 
-def run(notify, home=None, log_dir="/tmp/openclaw", now=None, restart=None, sleep=time.sleep, deploy_running=None):
+def run(notify, home=None, log_dir="/tmp/openclaw", now=None, restart=None, sleep=time.sleep, deploy_running=None,
+        probe=None, gateway_age=None):
+    """probe / gateway_age: callables for the frozen check; by default the real ones on a real run (no home given)."""
+    real = home is None
     home = Path(home or Path.home())
     sdir = home / ".openclaw" / "token-guard-state"
     flag, state_file = sdir / "maintenance", sdir / "heal.json"
@@ -126,6 +189,31 @@ def run(notify, home=None, log_dir="/tmp/openclaw", now=None, restart=None, slee
         state = {}
     now = now or time.time()
     flag_age = now - flag.stat().st_mtime if flag.exists() else None
+    if probe is not None or real:
+        dep = _deploy_running() if deploy_running is None else deploy_running
+        age = (gateway_age or _gateway_age_s)()
+        answered = True if age is None else (probe or (lambda: _probe(home)))()
+        f = decide_frozen(answered, now, state, age, flag_age, dep)
+        state_file.write_text(json.dumps(state))
+        if f["action"] == "restart_frozen":
+            state.setdefault("heals", []).append(now)
+            state["heals"] = [h for h in state["heals"] if now - h < 6 * 3600]
+            state.pop("noAnswerSince", None)
+            state_file.write_text(json.dumps(state))
+            notify(f"🔧 OpenClaw froze: it has answered nothing (Telegram or HTTP) since {hhmm(f['since'])} UTC. "
+                   f"I am restarting the gateway now ({hhmm(now)} UTC); it answers again in about 10 to 15 minutes, "
+                   "and messages sent meanwhile are answered then. Tasks that were running are resent.")
+            (restart or (lambda: subprocess.run(["systemctl", "--user", "restart", "openclaw-gateway.service"], timeout=900)))()
+            print(json.dumps(f))
+            return f
+        if f["action"] == "escalate_frozen":
+            if now - state.get("escalatedAt", 0) > 6 * 3600:
+                notify(f"🚩 OpenClaw froze again (no answer since {hhmm(f['since'])} UTC) after {MAX_PER_6H} restarts in 6 hours. "
+                       "I stopped restarting it. Operator: check the server's memory and CPU.")
+                state["escalatedAt"] = now
+                state_file.write_text(json.dumps(state))
+            print(json.dumps(f))
+            return f
     d = decide(events(_read_logs(log_dir)), now, _running(sdir / "jobs.json"), state, flag_age, _deploy_running() if deploy_running is None else deploy_running)
     act = d["action"]
     names = ", ".join(d.get("agents", []))
