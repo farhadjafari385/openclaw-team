@@ -1,0 +1,175 @@
+"""team monitor: the data of the live monitoring page (owner 2026-12-01: "full monitoring ... by project, by agent,
+by status, filterable, live data without refresh, an hourly report; I don't want to read topic messages all day").
+
+Code only: no AI call, no token. It reads the board, the guard's task state and the budget guard, and never moves or
+starts anything. Every minute it writes data.json next to the page (monitor/index.html, app.js, app.css, copied when
+they change); the page fetches data.json every 15 seconds and keeps the owner's filters.
+"""
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+
+import watch
+
+HOME = Path.home()
+STATE = HOME / ".openclaw" / "token-guard-state"
+ASSETS = Path(__file__).resolve().parent.parent / "monitor"
+ASSET_FILES = ("index.html", "app.js", "app.css")
+JOB_DAYS = 14
+PACE_HOURS = 48
+
+
+def ms(v):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return 0
+    return int(v if v > 1e11 else v * 1000)
+
+
+def iso_ms(s):
+    return int(watch.parse_ts(s) * 1000)
+
+
+def job_project(j):
+    m = re.match(r"\s*([A-Za-z0-9_.-]+)", str(j.get("project") or ""))
+    if m:
+        return m.group(1)
+    m = re.match(r"\s*([A-Za-z0-9_.-]+)\s*:", str(j.get("label") or ""))
+    return m.group(1) if m else "other"
+
+
+def job_state(j):
+    if not j.get("endedAt") and j.get("status") != "ended":
+        return "running"
+    o = str(j.get("outcome") or "").lower()
+    if o == "ok":
+        return "done"
+    if o in ("killed", "timeout"):
+        return o
+    return "failed"
+
+
+def short_model(m):
+    return re.sub(r"^(anthropic|openai|openai-codex)/(claude-)?", "", str(m or ""))
+
+
+def jobs_of(jobs_state, now):
+    since = (now - JOB_DAYS * 86400) * 1000
+    out = []
+    for key, j in (jobs_state.get("jobs") or {}).items():
+        start = ms(j.get("spawnedAt"))
+        state = job_state(j)
+        if start < since and state != "running":
+            continue
+        items = j.get("items") or []
+        out.append({
+            "id": str(j.get("short") or key)[-8:],
+            "label": str(j.get("label") or "")[:200],
+            "agent": str(j.get("agentId") or "?"),
+            "project": job_project(j),
+            "model": short_model(j.get("model")),
+            "effort": str(j.get("thinking") or ""),
+            "state": state,
+            "start": start,
+            "end": ms(j.get("endedAt")),
+            "last": ms(j.get("lastActivityAt")),
+            "tokens": int(float(j.get("usedTokens") or 0)),
+            "items": [str(i) for i in items][:20] if isinstance(items, list) else [],
+            "brief": str(j.get("brief") or "")[:500],
+            "result": str(j.get("resultText") or "")[:700],
+            "error": str(j.get("error") or "")[:400],
+        })
+    out.sort(key=lambda r: r["start"], reverse=True)
+    return out
+
+
+def items_of(items):
+    out = []
+    for i in items:
+        hist = [[str(h.get("to") or h.get("status") or ""), iso_ms(h.get("ts"))] for h in (i.get("history") or [])
+                if (h.get("to") or h.get("status"))]
+        status = str(i.get("status") or "")
+        ended = max([t for s, t in hist if s == status] or [0])
+        out.append({
+            "id": str(i.get("id") or ""),
+            "project": str(i.get("project") or "other"),
+            "title": str(i.get("title") or "")[:240],
+            "status": status,
+            "agent": str(i.get("owner") or "-"),
+            "priority": str(i.get("priority") or "normal"),
+            "created": iso_ms(i.get("created_ts")),
+            "updated": max(iso_ms(i.get("updated_ts")), max([t for _, t in hist] or [0])),
+            "since": ended,
+            "note": watch.last_note(i)[:600],
+            "ask": (watch.owner_ask(i) or "")[:600] if status == "blocked" else "",
+            "history": [[s, t] for s, t in hist][-30:],
+        })
+    return out
+
+
+def gateway(port=18789):
+    try:
+        port = int(json.loads((HOME / ".openclaw" / "openclaw.json").read_text()).get("gateway", {}).get("port") or port)
+    except (OSError, ValueError, TypeError):
+        pass
+    active = watch.gateway_active()
+    code = ""
+    if active:
+        try:
+            code = subprocess.run(["curl", "-sS", "-m", "8", "-o", "/dev/null", "-w", "%{http_code}", f"http://127.0.0.1:{port}/health"],
+                                  capture_output=True, text=True, timeout=15).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            code = ""
+    return {"active": bool(active), "answers": code not in ("", "000"), "code": code}
+
+
+def budget(now):
+    hold = watch.read_json(STATE / "budget-hold.json", {})
+    pg = watch.read_json(STATE / "pace-guard.json", {})
+    samples = [[int(s[0] * 1000), s[1]] for s in pg.get("samples") or []
+               if isinstance(s, list) and len(s) > 1 and s[1] is not None and s[0] >= now - PACE_HOURS * 3600]
+    return {
+        "hold": hold if float(hold.get("until") or 0) > now * 1000 else None,
+        "last": hold,
+        "stopped": bool(pg.get("stopped")),
+        "level": pg.get("level") or (hold.get("level") if float(hold.get("until") or 0) > now * 1000 else "ok"),
+        "samples": samples,
+    }
+
+
+def build(now=None, held=()):
+    now = now or time.time()
+    jobs_state = watch.read_json(STATE / "jobs.json", {})
+    try:
+        items = watch.oc_inbox_items()
+        board_ok = True
+    except Exception:
+        items, board_ok = [], False
+    lim = ms(jobs_state.get("claudeLimitedUntil"))
+    return {
+        "generated": int(now * 1000),
+        "board_ok": board_ok,
+        "held": list(held),
+        "gateway": gateway(),
+        "budget": budget(now),
+        "claude_limited_until": lim if lim > now * 1000 else 0,
+        "jobs": jobs_of(jobs_state, now),
+        "items": items_of(items),
+    }
+
+
+def publish(out_dir, data):
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    for name in ASSET_FILES:
+        src = (ASSETS / name).read_text()
+        dst = out / name
+        if not dst.exists() or dst.read_text() != src:
+            watch.write_atomic(dst, src)
+    watch.write_atomic(out / "data.json", json.dumps(data, separators=(",", ":")))
+    return out / "data.json"

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Team monitor</title>
+<link rel="stylesheet" href="app.css?v=1">
+</head>
+<body>
+<header class="top">
+  <div class="brand">Team monitor</div>
+  <div id="live" class="pill">connecting…</div>
+  <div id="gw" class="pill"></div>
+  <div id="budget" class="budget"></div>
+  <div id="limit" class="pill warn" hidden></div>
+</header>
+
+<section class="filters" id="filters">
+  <div class="ms" data-key="project" data-label="Project"></div>
+  <div class="ms" data-key="agent" data-label="Agent"></div>
+  <div class="ms" data-key="tstate" data-label="Task status"></div>
+  <div class="ms" data-key="bstate" data-label="Board status"></div>
+  <div class="seg" id="range"></div>
+  <input id="q" type="search" placeholder="Search title, ID, note…" autocomplete="off">
+  <button id="clear" class="ghost">Clear filters</button>
+</section>
+<div id="chips" class="chips"></div>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="overview">Overview</button>
+  <button data-tab="hourly">Hourly report</button>
+  <button data-tab="tasks">Tasks <span class="badge" id="b-tasks"></span></button>
+  <button data-tab="board">Board <span class="badge" id="b-board"></span></button>
+  <button data-tab="needs">Needs you <span class="badge red" id="b-needs"></span></button>
+</nav>
+
+<main id="main"></main>
+<footer class="foot">Updates by itself every 15 seconds · data from the server every minute · code only, no AI, no tokens · times in your browser's time zone</footer>
+<script src="app.js?v=1"></script>
+</body>
+</html>

@@ -752,6 +752,10 @@ UNITS = {
     # the daily digest and the watchdog that tells the owner when the team stops working.
     "openclaw-team-watch.service": "[Unit]\nDescription=openclaw-team: owner asks, progress page, watchdog\n\n[Service]\nType=oneshot\nNice=10\nTimeoutStartSec=4min\nExecStart=/usr/bin/python3 %h/openclaw-team/bin/team watch\n",
     "openclaw-team-watch.timer": "[Unit]\nDescription=openclaw-team watch every 5 minutes\n\n[Timer]\nOnBootSec=6min\nOnUnitActiveSec=5min\n\n[Install]\nWantedBy=timers.target\n",
+    # 2026-12-01 (owner: "full monitoring ... filterable ... live data without refresh"): the live monitoring page's data
+    # (lib/monitor.py), every minute, code only, at low CPU and disk priority.
+    "openclaw-team-monitor.service": "[Unit]\nDescription=openclaw-team: live monitoring page data (no AI)\n\n[Service]\nType=oneshot\nNice=15\nIOSchedulingClass=idle\nCPUQuota=40%\nMemoryMax=600M\nTimeoutStartSec=55s\nExecStart=/usr/bin/python3 %h/openclaw-team/bin/team monitor\n",
+    "openclaw-team-monitor.timer": "[Unit]\nDescription=openclaw-team monitoring page data every minute\n\n[Timer]\nOnBootSec=2min\nOnUnitActiveSec=1min\nAccuracySec=5s\n\n[Install]\nWantedBy=timers.target\n",
     # 2026-11-24 (owner: "report every hour how many calls, how much context per call, how many tokens, which
     # model/effort, fully automated, not by AI"): the hourly usage report and its alarms (lib/usage.py). It reads only
     # what was written since its last run, at the lowest CPU and disk priority, capped at 30% of one CPU and 400 MB.
@@ -791,7 +795,7 @@ def gateway_env_check():
     return (not missing, "agents' Claude switches in the gateway environment: " + ("advisor off, auto memory off" if not missing else f"missing {missing} (restart the gateway)"))
 TIMERS = ("openclaw-team-drift.timer", "openclaw-team-report.timer", "openclaw-team-gc.timer", "openclaw-team-disk.timer", "openclaw-team-graphs.timer",
           "openclaw-team-heal.timer", "openclaw-team-prio.timer", "openclaw-team-watch.timer", "openclaw-team-usage.timer",
-          "openclaw-team-pace.timer")
+          "openclaw-team-pace.timer", "openclaw-team-monitor.timer")
 
 
 def install_units(lock):
@@ -1819,6 +1823,18 @@ def cmd_watch(args):
     if getattr(args, "test_alert", False):
         notify(team, "Team watch: test alert. The watchdog is live and will warn here if the team stops working.")
     watch.write_atomic(state_path, json.dumps(state))
+
+
+def cmd_monitor(args):
+    """The live monitoring page (owner 2026-12-01: "full monitoring ... by project, by agent, by status, filterable,
+    live data without refresh, an hourly report"). Code only: writes the page's data.json every minute; it never moves
+    an item, never starts a task and never calls a model."""
+    import monitor
+    team, _ = load()
+    cfg = team.get("watch", {})
+    out = expand(cfg.get("monitor_dir", "/srv/team-pages/progress"))
+    path = monitor.publish(out, monitor.build(time.time(), tuple(cfg.get("held_projects", []))))
+    print(f"team monitor: wrote {path}")
 
 
 USAGE_STATE = HOME / ".openclaw" / "token-guard-state" / "team-usage.json"

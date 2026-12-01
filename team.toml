@@ -307,8 +307,9 @@ tools = { profile = "full", deny = ["gateway"] }   # shell + laptop browser: own
 [watch]                         # bin/team watch, every 5 minutes (owner 2026-11-21: "make them live")
 held_projects = ["openclaw-ui", "{{private:BRAND_GAME_SLUG}}"]   # owner hold of 2026-11-16: no work, not counted as idle
 asks_file = "~/.openclaw/workspace/coordinator/owner-asks.md"
-page = "/srv/team-pages/progress/index.html"   # served at https://chat.{{private:BRAND_AI_SLUG}}.cloud/progress/ behind its basic auth (nginx: /srv/edge/extra/<that host>.conf)
+page = "/srv/team-pages/progress/classic.html"   # the old page (2026-12-01 the live monitor took index.html); served at https://chat.{{private:BRAND_AI_SLUG}}.cloud/progress/ behind its basic auth (nginx: /srv/edge/extra/<that host>.conf)
 digest_hour_utc = 7
+monitor_dir = "/srv/team-pages/progress"   # bin/team monitor (owner 2026-12-01): the live monitoring page, data every minute
 
 [usage]                         # bin/team usage (owner 2026-11-24): hourly report of calls, context per call, tokens and
                                 # model/effort per agent to the system topic at HH:02, plus alarms; code only, no AI

@@ -46,6 +46,7 @@ def main(argv=None):
     nt = sub.add_parser("notify", help="post a line to the team's system topic"); nt.add_argument("text")
     lk = sub.add_parser("leaks", help="refuse if any private value or privacy pattern is in the tracked files (or in --commits A..B)")
     lk.add_argument("--commits")
+    sub.add_parser("monitor", help="the live monitoring page: data.json every minute (code only, no AI)")
     wt = sub.add_parser("watch", help="owner asks, progress page, digest and watchdog (5-minute timer)")
     wt.add_argument("--dry-run", action="store_true"); wt.add_argument("--test-alert", action="store_true")
     us = sub.add_parser("usage", help="hourly usage report and alarms (10-minute timer; no AI)")
@@ -61,7 +62,7 @@ def main(argv=None):
     pc.add_argument("--week-now", type=float, help="allow: the weekly %% used now, when this host cannot read it (its Claude login renews only with a Claude run)")
     args = p.parse_args(argv)
     {"render": teamlib.cmd_render, "apply": teamlib.cmd_apply, "verify": teamlib.cmd_verify, "drift": teamlib.cmd_drift,
-     "report": teamlib.cmd_report, "reset": teamlib.cmd_reset, "gc": teamlib.cmd_gc, "disk": teamlib.cmd_disk, "graphs": teamlib.cmd_graphs, "heal": teamlib.cmd_heal, "leaks": teamlib.cmd_leaks, "notify": teamlib.cmd_notify, "watch": teamlib.cmd_watch, "usage": teamlib.cmd_usage, "pace": teamlib.cmd_pace}[args.cmd](args)
+     "report": teamlib.cmd_report, "reset": teamlib.cmd_reset, "gc": teamlib.cmd_gc, "disk": teamlib.cmd_disk, "graphs": teamlib.cmd_graphs, "heal": teamlib.cmd_heal, "leaks": teamlib.cmd_leaks, "notify": teamlib.cmd_notify, "watch": teamlib.cmd_watch, "monitor": teamlib.cmd_monitor, "usage": teamlib.cmd_usage, "pace": teamlib.cmd_pace}[args.cmd](args)
 
 
 if __name__ == "__main__":
