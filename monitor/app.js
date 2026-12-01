@@ -5,7 +5,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const H = 3600e3;
 const RANGES = { "1h": 1, "6h": 6, "24h": 24, "48h": 48, "7d": 168, "14d": 336, "30d": 720, "all": 0, "custom": 0 };
 const TASK_STATES = ["running", "done", "failed", "killed", "timeout"];
-const BOARD_STATES = ["in_progress", "review", "qa", "todo", "backlog", "blocked", "done", "dropped"];
+const BOARD_STATES = ["in_progress", "review", "qa", "todo", "backlog", "blocked", "done", "dropped", "archived"];
 const OPEN = new Set(["todo", "backlog", "in_progress", "review", "qa"]);
 const ACTIVE = new Set(["in_progress", "review", "qa"]);
 const BAD = new Set(["failed", "killed", "timeout"]);
