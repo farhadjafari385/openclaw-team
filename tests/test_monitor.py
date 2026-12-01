@@ -42,6 +42,16 @@ class MonitorTest(unittest.TestCase):
             self.assertEqual(json.loads(Path(p).read_text())["generated"], 1)
             for f in monitor.ASSET_FILES:
                 self.assertTrue((Path(d) / f).exists())
+            for f in monitor.VILLAGE_FILES:
+                self.assertTrue((Path(d) / "village" / f).exists())
+            self.assertNotIn("village.js?v=1", (Path(d) / "village" / "index.html").read_text())
+
+    def test_server_health_has_the_town_hall_numbers(self):
+        s = monitor.server(NOW)
+        for k in ("load", "cores", "mem", "disk", "gateway_since", "gateway_mem", "events"):
+            self.assertIn(k, s)
+        m = monitor.STABILITY_RE.match("openclaw-stability-2026-12-01T07-51-52-863Z-3437131-gateway.stop_close_failed.json")
+        self.assertEqual((m.group(1), m.group(2), m.group(5)), ("2026-12-01", "07", "stop_close_failed"))
 
 
 if __name__ == "__main__":

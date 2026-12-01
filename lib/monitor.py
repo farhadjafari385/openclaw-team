@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -20,8 +21,12 @@ HOME = Path.home()
 STATE = HOME / ".openclaw" / "token-guard-state"
 ASSETS = Path(__file__).resolve().parent.parent / "monitor"
 ASSET_FILES = ("index.html", "app.js", "app.css")
+# the village (owner 2026-12-01: "the monitor as a game, with every detail of the monitor"), published to <page>/village/
+VILLAGE = Path(__file__).resolve().parent.parent / "village"
+VILLAGE_FILES = ("index.html", "village.js", "village.css")
 JOB_DAYS = 14
-PACE_HOURS = 48
+PACE_HOURS = 168   # a week of budget samples: the weekly-limit chart
+EVENT_DAYS = 14
 
 
 def ms(v):
@@ -142,6 +147,59 @@ def budget(now):
     }
 
 
+STABILITY_RE = re.compile(r"openclaw-stability-(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)-\d+Z-\d+-(?:gateway\.)?(.+)\.json$")
+
+
+def server(now):
+    """Server and OpenClaw health for the town hall: load, memory, disk, the gateway's start, and its recent stops."""
+    out = {"load": [], "cores": os.cpu_count() or 0, "mem": {}, "disk": {}, "gateway_since": 0, "gateway_mem": 0, "events": []}
+    try:
+        out["load"] = [round(x, 2) for x in os.getloadavg()]
+    except OSError:
+        pass
+    try:
+        mi = {}
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            k, _, v = line.partition(":")
+            if v.split():
+                mi[k] = int(v.split()[0]) * 1024
+        out["mem"] = {"total": mi.get("MemTotal", 0), "avail": mi.get("MemAvailable", 0),
+                      "swap_total": mi.get("SwapTotal", 0), "swap_free": mi.get("SwapFree", 0)}
+    except (OSError, ValueError):
+        pass
+    try:
+        du = shutil.disk_usage("/")
+        out["disk"] = {"total": du.total, "used": du.used}
+    except OSError:
+        pass
+    try:
+        r = subprocess.run(["systemctl", "--user", "show", "openclaw-gateway", "--timestamp=unix",
+                            "-p", "ActiveEnterTimestamp", "-p", "MemoryCurrent"], capture_output=True, text=True, timeout=10)
+        props = dict(line.partition("=")[::2] for line in r.stdout.splitlines())
+        ts = props.get("ActiveEnterTimestamp", "").lstrip("@")
+        out["gateway_since"] = ms(ts) if re.fullmatch(r"\d+(\.\d+)?", ts) else 0
+        mem = props.get("MemoryCurrent", "")
+        out["gateway_mem"] = int(mem) if mem.isdigit() else 0
+    except (OSError, subprocess.SubprocessError):
+        pass
+    ev = []
+    try:
+        for p in (HOME / ".openclaw" / "logs" / "stability").glob("openclaw-stability-*.json"):
+            m = STABILITY_RE.match(p.name)
+            if not m:
+                continue
+            t = dt.datetime.fromisoformat(f"{m.group(1)}T{m.group(2)}:{m.group(3)}:{m.group(4)}+00:00").timestamp()
+            if t >= now - EVENT_DAYS * 86400:
+                ev.append({"at": int(t * 1000), "kind": "stop", "why": m.group(5).replace("_", " ")})
+    except OSError:
+        pass
+    for t in watch.read_json(STATE / "heal.json", {}).get("heals") or []:
+        if isinstance(t, (int, float)) and t >= now - EVENT_DAYS * 86400:
+            ev.append({"at": ms(t), "kind": "heal", "why": "heal restarted a frozen gateway"})
+    out["events"] = sorted(ev, key=lambda e: e["at"], reverse=True)[:40]
+    return out
+
+
 def build(now=None, held=()):
     now = now or time.time()
     jobs_state = watch.read_json(STATE / "jobs.json", {})
@@ -156,6 +214,7 @@ def build(now=None, held=()):
         "board_ok": board_ok,
         "held": list(held),
         "gateway": gateway(),
+        "server": server(now),
         "budget": budget(now),
         "claude_limited_until": lim if lim > now * 1000 else 0,
         "jobs": jobs_of(jobs_state, now),
@@ -175,5 +234,16 @@ def publish(out_dir, data):
         dst = out / name
         if not dst.exists() or dst.read_text() != src:
             watch.write_atomic(dst, src)
+    if VILLAGE.is_dir():
+        vdir = out / "village"
+        vdir.mkdir(exist_ok=True)
+        vver = hashlib.sha1("".join((VILLAGE / n).read_text() for n in VILLAGE_FILES if n != "index.html").encode()).hexdigest()[:10]
+        for name in VILLAGE_FILES:
+            src = (VILLAGE / name).read_text()
+            if name == "index.html":
+                src = src.replace("village.css?v=1", f"village.css?v={vver}").replace("village.js?v=1", f"village.js?v={vver}")
+            dst = vdir / name
+            if not dst.exists() or dst.read_text() != src:
+                watch.write_atomic(dst, src)
     watch.write_atomic(out / "data.json", json.dumps(data, separators=(",", ":")))
     return out / "data.json"
