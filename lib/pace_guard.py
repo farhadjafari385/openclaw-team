@@ -6,9 +6,10 @@ The day starts at day_start_hour_utc (02:00 UTC, the hour the weekly limit reset
 at the day's start. Levels, each reported to the owner in Telegram once:
   warn  report only
   hold  no new tasks: budget-hold.json, which the token-guard plugin reads (running tasks finish; the owner's chat works)
-  stop  report first, then the flag file budget-stop (the gateway unit has ConditionPathExists=!<it>, so no timer,
-        heal, crash restart or reboot starts it), then the gateway is stopped. It lasts the rest of the day: the first
-        run of a new day lifts it and starts the gateway (owner 2026-11-30: "it should auto resume on new day").
+  stop  report first, then the same hold for the rest of the day: no new tasks; the gateway stays up, so the
+        owner's chat with the coordinator always works (owner 2026-12-01: "keep my chat alive to the orc ... but not
+        drain tokens"). Until 2026-12-01 a stop shut the gateway down, which silenced the owner's chat too. The first
+        run of a new day lifts it (owner 2026-11-30: "it should auto resume on new day").
 It stops well before 14: at 9 points, or earlier when the speed of the last hour would reach 14 within 3 hours, or
 when the team makes runaway numbers of Claude calls (the meter moves in whole points and lags). Within the day only
 the owner lifts a stop or allows more: `team pace allow --points N --reason "..."` (agents are refused by the token guard).
@@ -202,7 +203,7 @@ def fmt_utc(ts):
 
 
 def report_text(level, decision, now, calls=None, tasks=None, extra=""):
-    head = {"warn": "⚠️ Team budget warning", "hold": "⏸️ Team HOLD: no new tasks", "stop": "⛔ Team STOPPED: daily budget",
+    head = {"warn": "⚠️ Team budget warning", "hold": "⏸️ Team HOLD: no new tasks", "stop": "⛔ Team STOPPED for today: no new tasks",
             "ok": "✅ Team budget"}[level]
     used, limit = decision.get("used"), decision.get("limit")
     lines = [f"{head} ({fmt_utc(now)})"]
@@ -222,8 +223,8 @@ def report_text(level, decision, now, calls=None, tasks=None, extra=""):
     if tasks:
         lines.append(f"Tasks today: {tasks['started']} started, {tasks['killed']} killed, {tasks['failed']} failed; running now: {tasks['running']}.")
     if level == "stop":
-        lines.append("Nothing starts it again by itself. To allow more today, only with your OK: "
-                     "bin/team pace allow --points N --reason \"why it is needed\" (it starts the team again).")
+        lines.append("Running tasks finish; no new task starts today. Your chat with the coordinator stays on. The team works "
+                     "again at the new day (21:30 Amsterdam), or now only with your OK: bin/team pace allow --points N --reason \"why\".")
     elif level == "hold":
         lines.append("Running tasks finish; new tasks wait. It lifts by itself when the numbers drop, or when the day resets.")
     lines.append("Note: Claude sessions on your laptop use the same account and count here too.")
@@ -432,11 +433,6 @@ def run_once(cfg, deps, now=None, dry=False, log=print):
         text = report_text("stop", decision, now, calls, tasks)
         sent = deps.notify(text, int(cfg["topic"]) or None)
         state["stopped"] = {"at": now, "used": decision["used"], "reasons": decision["reasons"], "notified": bool(sent)}
-        write_json(deps.stop_path, state["stopped"])
-        if active:
-            ok = deps.stop_gateway()
-            log(f"team pace: gateway stop {'done' if ok else 'FAILED'}")
-            state["stopped"]["gateway_stopped"] = ok
         notified["stop"] = now
     elif level in ("warn", "hold") and rank[level] > rank.get(prev, 0) and now - float(notified.get(level, 0)) > 3600:
         deps.notify(report_text(level, decision, now, calls, tasks), int(cfg["topic"]) or None)
@@ -446,16 +442,12 @@ def run_once(cfg, deps, now=None, dry=False, log=print):
         log(f"team pace: new day, yesterday's budget stop lifted; gateway start: {started}")
         deps.notify("▶️ New budget day: yesterday's stop is lifted and the team starts again "
                     "(warn 5, hold 7, stop 9 of 14 points).", int(cfg["topic"]) or None)
-    if state.get("stopped") and not deps.stop_path.exists():
-        write_json(deps.stop_path, state["stopped"])   # the flag is the lock on the gateway: keep it while stopped
-    if state.get("stopped") and active and level == "stop" and state["stopped"].get("at") != now:
-        # Stopped, yet the gateway runs or is starting (a failed stop, a manual start, a removed flag): stop it again.
-        ok = deps.stop_gateway()
-        log(f"team pace: the gateway was running during a budget stop; stopped again: {'done' if ok else 'FAILED'}")
-        if now - float(notified.get("restop", 0)) > 3600:
-            deps.notify(f"⛔ The team gateway was running during today's budget stop; it was stopped again ({'done' if ok else 'FAILED'}). "
-                        "It lifts at the start of the next day, or the owner lifts it now: bin/team pace allow --points N --reason \"why\".", int(cfg["topic"]) or None)
-            notified["restop"] = now
+    if deps.stop_path.exists():
+        # The old stop's lock on the gateway (a stop before 2026-12-01): remove it and bring the owner's chat back.
+        deps.stop_path.unlink()
+        if not active:
+            started = deps.start_gateway()
+            log(f"team pace: the old budget-stop lock removed; gateway start: {started}")
     state.update({"samples": samples, "day": day, "level": level, "last_run": now, "last_decision": {k: decision[k] for k in ("used", "limit", "rate", "reasons", "level")}})
     write_json(deps.state_path, state)
     return level, decision

@@ -164,20 +164,36 @@ class Runs(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
 
-    def test_stop_reports_first_then_flags_then_stops_and_stays_stopped(self):
+    def test_stop_reports_and_holds_all_day_but_keeps_the_gateway_for_the_owners_chat(self):
+        # owner 2026-12-01: "keep my chat alive to the orc ... but not drain tokens"
         deps = FakeDeps(self.tmp, usage(18))
+        deps.active = True
         level, _ = pg.run_once(CFG, deps, now=utc(15), log=quiet)
         self.assertEqual(level, "stop")
-        self.assertEqual([e[0] for e in deps.events], ["notify", "stop_gateway"])
-        self.assertIn("Team STOPPED", deps.events[0][1])
-        self.assertTrue(deps.events[1][1], "the flag file exists before the gateway is stopped")
-        self.assertTrue(deps.stop_path.exists() and deps.hold_path.exists())
-        # the next runs of the same day: still stopped, no second message, nothing started
+        self.assertEqual([e[0] for e in deps.events], ["notify"])           # no gateway stop
+        self.assertIn("Team STOPPED for today", deps.events[0][1])
+        self.assertIn("chat with the coordinator stays on", deps.events[0][1])
+        self.assertTrue(deps.hold_path.exists(), "no new tasks")
+        self.assertFalse(deps.stop_path.exists(), "no lock on the gateway")
+        self.assertEqual(json.loads(deps.hold_path.read_text())["level"], "stop")
+        # the next runs of the same day: still stopped and held, no second message, gateway untouched
         deps.events.clear()
-        for t in (utc(15, 5), utc(15, 10)):
+        for t in (utc(15, 5), utc(15, 10), utc(19)):
+            deps.usage = usage(18 if t < utc(19) else 17)                   # even when the numbers drop, a stop lasts the day
             self.assertEqual(pg.run_once(CFG, deps, now=t, log=quiet)[0], "stop")
+            self.assertTrue(deps.hold_path.exists())
         self.assertEqual(deps.events, [])
-        self.assertTrue(deps.stop_path.exists())
+
+    def test_an_old_stop_lock_is_removed_and_the_chat_comes_back(self):
+        deps = FakeDeps(self.tmp, usage(18))
+        pg.run_once(CFG, deps, now=utc(15), log=quiet)
+        deps.stop_path.write_text("{}")                                      # left by the old stop, gateway down
+        deps.active = False
+        deps.events.clear()
+        self.assertEqual(pg.run_once(CFG, deps, now=utc(15, 5), log=quiet)[0], "stop")
+        self.assertFalse(deps.stop_path.exists())
+        self.assertEqual([e[0] for e in deps.events], ["start_gateway"])
+        self.assertTrue(deps.hold_path.exists())
 
     def test_a_new_day_lifts_the_stop_and_starts_the_team(self):
         # owner 2026-11-30: "it should auto resume on new day"
@@ -187,20 +203,14 @@ class Runs(unittest.TestCase):
         deps.usage = usage(19)
         self.assertEqual(pg.run_once(CFG, deps, now=utc(3, day=29), log=quiet)[0], "ok")
         self.assertFalse(deps.stop_path.exists())
-        self.assertEqual([e[0] for e in deps.events], ["start_gateway", "notify"])
-        self.assertIn("New budget day", deps.events[1][1])
+        self.assertEqual([e[0] for e in deps.events], ["notify"])     # the gateway stayed up through the stop
+        self.assertIn("New budget day", deps.events[0][1])
         deps.events.clear()
         self.assertEqual(pg.run_once(CFG, deps, now=utc(3, 5, day=29), log=quiet)[0], "ok")
         self.assertEqual(deps.events, [])                          # started once, told once
         deps.usage = usage(19 + 9)
         self.assertEqual(pg.run_once(CFG, deps, now=utc(9, day=29), log=quiet)[0], "stop")   # the new day's own 9-point stop
 
-    def test_a_deleted_flag_comes_back_while_stopped(self):
-        deps = FakeDeps(self.tmp, usage(18))
-        pg.run_once(CFG, deps, now=utc(15), log=quiet)
-        deps.stop_path.unlink()
-        pg.run_once(CFG, deps, now=utc(15, 5), log=quiet)
-        self.assertTrue(deps.stop_path.exists())
 
     def test_allow_needs_points_and_a_reason_then_lifts_and_starts(self):
         deps = FakeDeps(self.tmp, usage(18))
@@ -213,15 +223,14 @@ class Runs(unittest.TestCase):
         until = pg.allow(2, "trial of the fixes, 3 tasks, owner said go", deps, CFG, now=utc(15, 2), log=quiet)
         self.assertEqual(until, 20.0)
         self.assertFalse(deps.stop_path.exists() or deps.hold_path.exists())
-        self.assertEqual([e[0] for e in deps.events], ["notify", "start_gateway"])
-        self.assertFalse(deps.events[1][1], "the flag is gone before the start")
+        self.assertEqual([e[0] for e in deps.events], ["notify"])     # the gateway stayed up through the stop
         self.assertIn("allowed 2 more points", deps.events[0][1])
         # within the allowance it runs; at the allowance it stops again
         deps.events.clear()
         self.assertEqual(pg.run_once(CFG, deps, now=utc(15, 7), log=quiet)[0], "ok")
         deps.usage = usage(20)
         self.assertEqual(pg.run_once(CFG, deps, now=utc(16), log=quiet)[0], "stop")
-        self.assertEqual([e[0] for e in deps.events], ["notify", "stop_gateway"])
+        self.assertEqual([e[0] for e in deps.events], ["notify"])
 
     def test_hold_writes_an_expiring_hold_and_releases_after_two_quiet_runs(self):
         deps = FakeDeps(self.tmp, usage(1), calls=650)
@@ -263,17 +272,6 @@ class Runs(unittest.TestCase):
             pg.read_usage(cred)
         self.assertIn("expired", str(e.exception))
 
-    def test_a_running_gateway_is_stopped_again_while_stopped(self):
-        deps = FakeDeps(self.tmp, usage(18))
-        pg.run_once(CFG, deps, now=utc(15), log=quiet)
-        deps.events.clear()
-        deps.active = True   # someone started it, or the first stop failed
-        self.assertEqual(pg.run_once(CFG, deps, now=utc(15, 5), log=quiet)[0], "stop")
-        self.assertEqual([e[0] for e in deps.events], ["stop_gateway", "notify"])
-        deps.events.clear(); deps.active = True
-        pg.run_once(CFG, deps, now=utc(15, 10), log=quiet)
-        self.assertEqual([e[0] for e in deps.events], ["stop_gateway"])   # stopped again, no second message within the hour
-
     def test_the_base_follows_a_meter_reset_inside_the_day(self):
         deps = FakeDeps(self.tmp, {"week": 95.0, "five": 10, "resets_at": "2026-11-29T02:00:00+00:00"})
         pg.run_once(CFG, deps, now=utc(2, 2, day=29), log=quiet)   # a stale reading of the old week at the day's start
@@ -289,7 +287,7 @@ class Runs(unittest.TestCase):
         deps.events.clear()
         pg.resume(deps, CFG, now=utc(2, 10, day=29), log=quiet)   # next day, the owner says go
         self.assertFalse(deps.stop_path.exists())
-        self.assertEqual([e[0] for e in deps.events], ["start_gateway", "notify"])
+        self.assertEqual([e[0] for e in deps.events], ["notify"])     # the gateway stayed up through the stop
         deps.usage = usage(19)                                     # the first reading of the new day is its base
         self.assertEqual(pg.run_once(CFG, deps, now=utc(2, 15, day=29), log=quiet)[0], "ok")
         deps.usage = usage(19 + 9)
