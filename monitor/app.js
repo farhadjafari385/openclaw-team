@@ -184,7 +184,9 @@ function filterBar() {
   });
   const rb = Object.keys(RANGES).map((r) => `<button data-r="${r}" class="${F.range === r ? "on" : ""}">${{ all: "All", custom: "Custom" }[r] || r}</button>`).join("")
     + (F.range === "custom" ? `<span class="dates"><input type="date" data-d="from" value="${esc(F.from)}"> → <input type="date" data-d="to" value="${esc(F.to)}"></span>` : "");
-  if (shown.get($("#range")) !== rb && !$("#range").contains(document.activeElement)) { $("#range").innerHTML = rb; shown.set($("#range"), rb); }
+  // redraw unless the owner is typing a date (a clicked button keeps the focus: that must not block the redraw)
+  const typing = document.activeElement && document.activeElement.matches("#range input");
+  if (shown.get($("#range")) !== rb && !typing) { $("#range").innerHTML = rb; shown.set($("#range"), rb); }
   if (document.activeElement !== $("#q")) $("#q").value = F.q;
   const chips = [];
   for (const k of ["project", "agent", "tstate", "bstate"]) for (const v of F[k]) chips.push(`<span class="chip">${esc({ project: "Project", agent: "Agent", tstate: "Task", bstate: "Board" }[k])}: ${esc(LABELS[k](v))}<button data-k="${k}" data-v="${esc(v)}" title="Remove">×</button></span>`);
