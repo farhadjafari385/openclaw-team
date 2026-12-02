@@ -144,6 +144,7 @@ def budget(now):
         "hold": hold if float(hold.get("until") or 0) > now * 1000 else None,
         "last": hold,
         "stopped": bool(pg.get("stopped")),
+        "limits": pg.get("limits"),
         "level": pg.get("level") or (hold.get("level") if float(hold.get("until") or 0) > now * 1000 else "ok"),
         "samples": samples,
     }

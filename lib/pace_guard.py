@@ -29,6 +29,10 @@ STATE_DIR = HOME / ".openclaw" / "token-guard-state"
 STATE = STATE_DIR / "pace-guard.json"
 HOLD = STATE_DIR / "budget-hold.json"
 STOP = STATE_DIR / "budget-stop"
+# The owner's own daily limits (owner 2026-12-02: "change the energy manually and it should take effect"). Set with
+# `team pace limits` or the village Settings; they win over team.toml [pace_guard] until reset.
+LIMITS = Path(os.environ.get("OPENCLAW_PACE_LIMITS") or (HOME / ".config" / "openclaw-team" / "pace-limits.json"))
+LIMIT_KEYS = ("cap_points", "warn_points", "hold_points", "stop_points")
 JOBS = STATE_DIR / "jobs.json"
 CREDENTIALS = HOME / ".claude" / ".credentials.json"
 PROJECTS = HOME / ".claude" / "projects"
@@ -61,13 +65,67 @@ DEFAULTS = {
 }
 
 
-def config(team):
+def config(team, limits_path=None):
     raw = dict(team.get("pace_guard", {}) or {})
     cfg = dict(DEFAULTS)
     for k, v in raw.items():
         if k in DEFAULTS:
             cfg[k] = type(DEFAULTS[k])(v) if not isinstance(DEFAULTS[k], bool) else bool(v)
+    own = read_limits(limits_path or LIMITS)
+    if own:
+        cfg.update(own)
     return cfg
+
+
+def check_limits(d):
+    """warn <= hold <= stop <= cap, all above 0 and at most 100 points of the weekly limit; returns an error or None."""
+    try:
+        v = {k: float(d[k]) for k in LIMIT_KEYS}
+    except (KeyError, TypeError, ValueError):
+        return "every limit must be a number: " + ", ".join(LIMIT_KEYS)
+    if not all(0 < x <= 100 for x in v.values()):
+        return "limits must be above 0 and at most 100 points"
+    if not v["warn_points"] <= v["hold_points"] <= v["stop_points"] <= v["cap_points"]:
+        return "the order must be warn <= hold <= stop <= cap"
+    return None
+
+
+def read_limits(path):
+    try:
+        d = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(d, dict) or check_limits(d):
+        return None   # a broken file never loosens the guard: team.toml's limits stay
+    return {k: float(d[k]) for k in LIMIT_KEYS}
+
+
+def set_limits(values, cfg, deps, path=None, reset=False, log=print):
+    """The owner's new daily limits (any of cap/warn/hold/stop); --reset goes back to team.toml's."""
+    path = Path(path or LIMITS)
+    if reset:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        deps.notify("⚙️ The owner reset the daily budget limits to the team defaults.", int(cfg["topic"]) or None)
+        log("team pace limits: back to team.toml")
+        return None
+    new = {k: float(values[k]) if values.get(k) is not None else float(cfg[k]) for k in LIMIT_KEYS}
+    err = check_limits(new)
+    if err:
+        raise SystemExit(f"team pace limits: {err}. Nothing changed.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_json(path, {**new, "at": int(time.time()), "by": "owner"})
+    deps.notify(f"⚙️ The owner set today's budget limits: warn {new['warn_points']:g}, hold {new['hold_points']:g}, "
+                f"stop {new['stop_points']:g} of {new['cap_points']:g} points. The next guard run (within 5 minutes) uses them.",
+                int(cfg["topic"]) or None)
+    log("team pace limits: " + json.dumps(new))
+    return new
+
+
+def limits_text(cfg):
+    return f"warn {cfg['warn_points']:g}, hold {cfg['hold_points']:g}, stop {cfg['stop_points']:g} of {cfg['cap_points']:g} points"
 
 
 # ---------------------------------------------------------------- pure parts (unit-tested)
@@ -441,14 +499,15 @@ def run_once(cfg, deps, now=None, dry=False, log=print):
         started = deps.start_gateway() if not active else None
         log(f"team pace: new day, yesterday's budget stop lifted; gateway start: {started}")
         deps.notify("▶️ New budget day: yesterday's stop is lifted and the team starts again "
-                    "(warn 5, hold 7, stop 9 of 14 points).", int(cfg["topic"]) or None)
+                    f"({limits_text(cfg)}).", int(cfg["topic"]) or None)
     if deps.stop_path.exists():
         # The old stop's lock on the gateway (a stop before 2026-12-01): remove it and bring the owner's chat back.
         deps.stop_path.unlink()
         if not active:
             started = deps.start_gateway()
             log(f"team pace: the old budget-stop lock removed; gateway start: {started}")
-    state.update({"samples": samples, "day": day, "level": level, "last_run": now, "last_decision": {k: decision[k] for k in ("used", "limit", "rate", "reasons", "level")}})
+    state.update({"samples": samples, "day": day, "level": level, "last_run": now, "limits": {k: cfg[k] for k in LIMIT_KEYS},
+                  "last_decision": {k: decision[k] for k in ("used", "limit", "rate", "reasons", "level")}})
     write_json(deps.state_path, state)
     return level, decision
 
@@ -513,7 +572,7 @@ def resume(deps, cfg, now=None, log=print, start_gateway=True):
             pass
     started = deps.start_gateway() if start_gateway and not deps.gateway_active() else None
     deps.notify("▶️ The owner lifted the budget stop (no extra points): the team starts again within today's limits "
-                "(warn 5, hold 7, stop 9 of 14 points).", int(cfg["topic"]) or None)
+                f"({limits_text(cfg)}).", int(cfg["topic"]) or None)
     log(f"team pace: resumed by the owner; gateway start: {started}. If today's numbers are over the limits, the next run stops it again.")
     return started
 
@@ -524,6 +583,7 @@ def status(cfg, deps, log=print):
     log(json.dumps({"level": state.get("level"), "stopped": state.get("stopped"), "day": state.get("day"),
                     "last_run": fmt_utc(state.get("last_run")), "decision": d,
                     "hold_file": deps.hold_path.exists(), "stop_file": deps.stop_path.exists(),
+                    "limits": {k: cfg[k] for k in LIMIT_KEYS}, "own_limits": read_limits(LIMITS) is not None,
                     "last_samples": state.get("samples", [])[-6:]}, indent=1, default=str))
 
 
@@ -532,6 +592,11 @@ def cmd(args, team, notify):
     deps = Deps(team, notify)
     if args.action == "status":
         return status(cfg, deps)
+    if args.action == "limits":
+        vals = {"cap_points": args.cap, "warn_points": args.warn, "hold_points": args.hold, "stop_points": args.stop}
+        if not args.reset and all(v is None for v in vals.values()):
+            raise SystemExit("team pace limits: give --cap, --warn, --hold and/or --stop, or --reset")
+        return set_limits(vals, cfg, deps, reset=args.reset)
     if args.action == "resume":
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         with open(str(STATE) + ".lock", "w") as lock:

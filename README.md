@@ -17,6 +17,21 @@ Three repos work together:
 | [openclaw-token-guard](https://github.com/farhadjafari385/openclaw-token-guard) (public) | The OpenClaw plugin that enforces the rules on every tool call, keeps the task board, follows every task to the end, names the right skills in every brief, and writes the team's Telegram threads. |
 | openclaw-ui (private) | Team HQ, the team's own web UI (built by the agents). |
 
+## Quick install
+
+```bash
+git clone <this repo's URL> openclaw-team && cd openclaw-team
+./install.sh
+```
+
+The first run creates `~/.config/openclaw-team/private.toml`; fill in your own values and run `./install.sh` again.
+It shows every change before writing anything, takes a backup, installs, and checks the result. You need OpenClaw
+(`curl -fsSL https://openclaw.ai/install.sh | bash`) and Python 3. This repo works on its own; for the whole set
+(OpenClaw, this team, the token guard and the village UI in one go) use the openclaw-village installer.
+
+Daily budget by hand: `bin/team pace status`, `bin/team pace allow --points 3 --reason "why"`,
+`bin/team pace limits --cap 14 --warn 5 --hold 7 --stop 9` (`--reset` goes back to `team.toml`).
+
 ## Private values
 
 The owner's ids, hosts, paths, bot names and brands are not in git. Team files hold placeholders such as

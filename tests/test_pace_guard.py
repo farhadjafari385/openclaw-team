@@ -312,3 +312,33 @@ class Runs(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnerLimits(unittest.TestCase):
+    """owner 2026-12-02: change the daily limits by hand (team pace limits / the village Settings) and they take effect."""
+
+    def test_own_limits_win_over_team_toml_and_a_broken_file_never_loosens(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "limits.json"
+            self.assertEqual(pg.config({}, p)["cap_points"], 14)
+            p.write_text(json.dumps({"cap_points": 20, "warn_points": 6, "hold_points": 9, "stop_points": 12}))
+            c = pg.config({"pace_guard": {"cap_points": 14}}, p)
+            self.assertEqual((c["cap_points"], c["stop_points"]), (20, 12))
+            p.write_text(json.dumps({"cap_points": 20, "warn_points": 15, "hold_points": 9, "stop_points": 12}))
+            self.assertEqual(pg.config({}, p)["cap_points"], 14)
+            p.write_text("not json")
+            self.assertEqual(pg.config({}, p)["stop_points"], 9)
+
+    def test_set_limits_validates_writes_and_resets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p, deps = Path(tmp) / "limits.json", FakeDeps(tmp)
+            deps.notify = lambda text, topic=None: deps.events.append(text) or True
+            new = pg.set_limits({"cap_points": 18, "stop_points": 12}, dict(CFG), deps, path=p, log=lambda *_: None)
+            self.assertEqual(new["cap_points"], 18)
+            self.assertEqual(pg.read_limits(p)["stop_points"], 12)
+            with self.assertRaises(SystemExit):
+                pg.set_limits({"warn_points": 50}, dict(CFG), deps, path=p, log=lambda *_: None)
+            self.assertEqual(pg.read_limits(p)["warn_points"], 5)
+            pg.set_limits({}, dict(CFG), deps, path=p, reset=True, log=lambda *_: None)
+            self.assertFalse(p.exists())
+            self.assertTrue(any("budget limits" in e for e in deps.events))
