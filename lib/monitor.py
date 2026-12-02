@@ -203,7 +203,7 @@ def server(now):
     return out
 
 
-def build(now=None, held=()):
+def build(now=None, held=(), projects=()):
     now = now or time.time()
     jobs_state = watch.read_json(STATE / "jobs.json", {})
     try:
@@ -222,6 +222,9 @@ def build(now=None, held=()):
         "claude_limited_until": lim if lim > now * 1000 else 0,
         "jobs": jobs_of(jobs_state, now),
         "items": items_of(items),
+        # every project from projects.toml (owner 2026-12-02: "all my projects"), also those with no work yet
+        "projects": [{"name": str(p.get("name")), "aliases": [str(a) for a in p.get("aliases", []) or []]}
+                     for p in projects if isinstance(p, dict) and p.get("name")],
     }
 
 

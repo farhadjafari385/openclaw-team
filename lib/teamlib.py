@@ -1830,10 +1830,10 @@ def cmd_monitor(args):
     live data without refresh, an hourly report"). Code only: writes the page's data.json every minute; it never moves
     an item, never starts a task and never calls a model."""
     import monitor
-    team, _ = load()
+    team, projects = load()
     cfg = team.get("watch", {})
     out = expand(cfg.get("monitor_dir", "/srv/team-pages/progress"))
-    path = monitor.publish(out, monitor.build(time.time(), tuple(cfg.get("held_projects", []))))
+    path = monitor.publish(out, monitor.build(time.time(), tuple(cfg.get("held_projects", [])), projects))
     print(f"team monitor: wrote {path}")
 
 
