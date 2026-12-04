@@ -2,7 +2,7 @@
 
 The single source of truth for an OpenClaw agent team: who the agents are, the rules they follow, the
 projects they work on, their skills and tools, and the policy that enforces it all. Agents cannot change
-any of it; the host is rebuilt from this repo and checked against it every 15 minutes.
+any of it; the host is rebuilt from this repo and checked against it every hour.
 
 This is the public copy of a team that runs in production. It holds no private data: every id, host, path,
 bot name and brand is a `{{private:KEY}}` placeholder filled from a file that never enters git (see
@@ -15,19 +15,51 @@ Three repos work together:
 |---|---|
 | **openclaw-team** (this one) | Team definition: agents, personas, rules, projects, facts, skills, MCP tools. `bin/team` renders, installs, locks, verifies, reports; `bin/deploy` rolls a change out safely. |
 | [openclaw-token-guard](https://github.com/farhadjafari385/openclaw-token-guard) (public) | The OpenClaw plugin that enforces the rules on every tool call, keeps the task board, follows every task to the end, names the right skills in every brief, and writes the team's Telegram threads. |
-| openclaw-ui (private) | Team HQ, the team's own web UI (built by the agents). |
+| [openclaw-village](https://github.com/farhadjafari385/openclaw-village) | The village: the team's own web UI, monitor and settings (built by the agents). |
+
+## Before you install
+
+**This is a real team's setup, published so you can read it, borrow from it and adapt it. It is not a neutral
+template.** `private.toml` replaces names, ids and hosts, but the rest is the original team's own:
+
+- `projects.toml`, `facts.md`, `owner.md` and the standing orders in `rules/` describe the original team's
+  projects, servers and permissions (including pre-approved deploys and purchases). **Replace them with yours
+  before you apply.**
+- `team.toml` holds that team's Telegram topic ids, time zone, budget hours, monitor paths (`/srv/team-pages/...`),
+  a pinned Node and Chromium version, and a browser profile on the owner's laptop. Change or switch off what you
+  do not have.
+- The tests in `tests/` assert that team's policy. After you change the projects or rules, some will fail until you
+  update them, and `bin/deploy` refuses to roll out while they fail.
+
+**What `apply` changes on the host** (run `bin/team apply --dry-run` to see it; there is no uninstall command yet):
+
+- writes each agent's workspace files and the token-guard plugin, and copies `vendor-skills/` (about 56 MB) to
+  `~/.openclaw/vendor-skills`;
+- patches `~/.openclaw/openclaw.json` (agents, models, plugins, session and media settings: lists such as
+  `skills.load.extraDirs` are replaced, not merged) and a few of OpenClaw's own installed files;
+- installs 11 systemd user timers. Among them: `heal` (every 2 minutes) can restart the gateway; `pace` can stop
+  it when the daily budget is spent; `disk` (every 3 hours) **removes old exited Docker containers, prunes Docker
+  images and build cache, and deletes large idle folders in `/tmp`** on the whole host;
+- makes what it wrote read-only with `sudo chattr +i` (set `lock_files = false` in `team.toml` to skip this).
+  To remove it later: `sudo chattr -i` on those files, disable the `openclaw-team-*` timers, and restore the
+  backup that `apply` printed.
+
+Use a machine you can afford to rebuild, not one that also runs other people's containers.
 
 ## Quick install
 
 ```bash
-git clone <this repo's URL> openclaw-team && cd openclaw-team
-./install.sh
+git clone https://github.com/farhadjafari385/openclaw-team.git ~/openclaw-team
+git clone https://github.com/farhadjafari385/openclaw-token-guard.git ~/openclaw-token-guard
+cd ~/openclaw-team && ./install.sh
 ```
 
-The first run creates `~/.config/openclaw-team/private.toml`; fill in your own values and run `./install.sh` again.
-It shows every change before writing anything, takes a backup, installs, and checks the result. You need OpenClaw
-(`curl -fsSL https://openclaw.ai/install.sh | bash`) and Python 3. This repo works on its own; for the whole set
-(OpenClaw, this team, the token guard and the village UI in one go) use the openclaw-village installer.
+Both clones must be at exactly these paths: the timers run `~/openclaw-team/bin/team` and the team loads the guard
+from `~/openclaw-token-guard`. The first run creates `~/.config/openclaw-team/private.toml`; fill in your own
+values, edit the files listed above, and run `./install.sh` again. It shows every change before writing anything
+and takes a backup. You need OpenClaw 2026.10.5+ (`curl -fsSL https://openclaw.ai/install.sh | bash`, then
+`openclaw onboard`), Python 3.11+ and Linux with systemd. For OpenClaw, this team, the token guard and the village
+UI in one go, use the installer in [openclaw-village](https://github.com/farhadjafari385/openclaw-village).
 
 Daily budget by hand: `bin/team pace status`, `bin/team pace allow --points 3 --reason "why"`,
 `bin/team pace limits --cap 14 --warn 5 --hold 7 --stop 9` (`--reset` goes back to `team.toml`).
@@ -74,7 +106,7 @@ Requirements: OpenClaw 2026.10.5+ with its gateway as the systemd user unit `ope
 passwordless `sudo` for `chattr` (file locking; set `lock_files = false` in `team.toml` without it).
 
 ```bash
-git clone <this repo> ~/openclaw-team
+git clone https://github.com/farhadjafari385/openclaw-team.git ~/openclaw-team
 git clone https://github.com/farhadjafari385/openclaw-token-guard.git ~/openclaw-token-guard
 cd ~/openclaw-team
 mkdir -p ~/.config/openclaw-team && cp private.example.toml ~/.config/openclaw-team/private.toml   # then fill it in
@@ -147,7 +179,7 @@ skills and MCP tools add. Measure with a probe run before and after a change: th
    one request is one board item; tasks are isolated, deleted when done, time-boxed and budgeted (`task_budget_calls` tool calls per task, `orchestrator_run_calls` per orchestrator run: the Claude CLI reports too little token usage for a token budget to work); the triage does not wake the orchestrator twice for the same board; one item at a time (`[board] wip`), in the PM's order (`project_order` for the rest); workers never wait for CI, the guard follows the pipeline (`[ci]`); usage limits
    stop new dispatches until the reset (no Codex or OpenAI fallback: the owner's order).
 2. **Locked files:** generated files are `chattr +i`, so even a shell write fails.
-3. **Drift check:** a timer runs `team drift --fix --notify` every 15 minutes. It restores only what was last
+3. **Drift check:** a timer runs `team drift --fix --notify` every hour. It restores only what was last
    applied (a newer repo version goes out through `team apply`, never through drift).
 4. **Daily report:** `team report --send` (08:00) posts tokens per agent, tasks and outcomes, stalls, guard
    blocks, restarts, open work and drift. No model is used.
@@ -171,8 +203,10 @@ real `private.toml` present they also check the real render).
 
 ## License
 
-MIT: see [LICENSE](LICENSE). Each skill in `vendor-skills/` keeps its own `LICENSE` and `NOTICE.md`, and those
-terms apply to that skill.
+MIT: see [LICENSE](LICENSE). Each skill in `vendor-skills/` is third-party work that keeps its own `LICENSE` and
+`NOTICE.md` (MIT or Apache-2.0), and those terms apply to that skill. Media bundled inside a skill (photos, icons,
+fonts) keep their own licences as listed in that skill's notice and credit files; brand logos are trademarks of
+their owners.
 
 ## Disclaimer
 

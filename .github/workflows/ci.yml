@@ -1,0 +1,35 @@
+name: ci
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # Two tests read the guard's plugin from ~/openclaw-token-guard and one from the folder next to this repo.
+      - name: Fetch the token guard
+        run: |
+          git clone --depth 1 https://github.com/farhadjafari385/openclaw-token-guard.git "$HOME/openclaw-token-guard"
+          ln -s "$HOME/openclaw-token-guard" ../openclaw-token-guard
+      - name: Shell syntax
+        run: bash -n install.sh bin/deploy bin/push bin/stt-transcribe bin/team-prio
+      - name: Tests (the example private values; no real ones exist here)
+        run: python3 -m unittest discover -s tests -v
+      - name: Every vendored skill has a licence and a notice
+        run: |
+          for d in vendor-skills/*/; do
+            ls "$d"LICENSE* >/dev/null 2>&1 || { echo "no LICENSE in $d"; exit 1; }
+            [ -f "$d/NOTICE.md" ] || { echo "no NOTICE.md in $d"; exit 1; }
+          done

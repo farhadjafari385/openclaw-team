@@ -76,7 +76,8 @@ def private_file():
     env = os.environ.get("OPENCLAW_TEAM_PRIVATE")
     if env:
         return Path(env).expanduser()
-    for p in (REPO / "private.toml", HOME / ".config" / "openclaw-team" / "private.toml"):
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config").expanduser()
+    for p in (REPO / "private.toml", xdg / "openclaw-team" / "private.toml", HOME / ".config" / "openclaw-team" / "private.toml"):
         if p.exists():
             return p
     return None
@@ -644,7 +645,10 @@ def apply_config_patch(team, patch, workdir):
 
 
 def live_config(team):
-    return json.loads(read(expand(team["team"]["openclaw_home"]) / "openclaw.json"))
+    path = expand(team["team"]["openclaw_home"]) / "openclaw.json"
+    if not path.exists():
+        raise SystemExit(f"OpenClaw is not set up yet: {path} does not exist. Run `openclaw onboard --install-daemon` once, then try again.")
+    return json.loads(read(path))
 
 
 # ---------------------------------------------------------------- locking and writing

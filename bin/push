@@ -5,6 +5,8 @@
 # Both pre-push hooks run their leak checks; a hit refuses the push. Tokens never touch argv or URLs.
 set -u
 SEC=~/.openclaw/secrets
+# This publishes the maintainer's own two repositories. Without their token it must not touch your remotes.
+[ -f "$SEC/github-farhadjafari385.token" ] || { echo "bin/push: nothing to do here (it publishes the upstream repositories and needs their token)"; exit 0; }
 ASK=$(mktemp); chmod 700 "$ASK"; trap 'rm -f "$ASK"' EXIT
 printf '#!/bin/sh\ncase "$1" in *sername*) echo farhadjafari385;; *) cat %s/github-farhadjafari385.token;; esac\n' "$SEC" > "$ASK"
 export GIT_ASKPASS=$ASK GIT_TERMINAL_PROMPT=0

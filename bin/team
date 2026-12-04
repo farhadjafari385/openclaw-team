@@ -4,7 +4,7 @@
   team render [--out DIR]          show what would be generated
   team apply [--dry-run]           install rules, personas, guard and config on this host, locked
   team verify [-v]                 prove this host matches the repo
-  team drift [--fix] [--notify]    restore anything that drifted (run every 15 min by a timer)
+  team drift [--fix] [--notify]    restore anything that drifted (run every hour by a timer)
   team report [--send]             zero-token daily health report (tokens, tasks, stalls, blocks)
   team gc [--dry-run] [--all]      delete finished task sessions and sessions idle for a day (hourly timer);
                                    --all deletes every session that is not running
