@@ -10,6 +10,7 @@ nothing removing them:
 Work is never lost:
 - a worktree or repo copy with uncommitted or unpushed work keeps its files (only node_modules
   goes, after its diff is saved);
+- a folder that a running process or a service unit points at is never touched (see used_paths);
 - a container with a restart policy or a compose/Coolify label is never touched;
 - a named Docker volume is never touched.
 """
@@ -39,6 +40,10 @@ DEFAULTS = {
     "tmp_keep": ["openclaw", "qa891f", "snap-private-tmp", "systemd-private", "tmux-", "ssh-", "claude",
                  ".X11-unix", ".ICE-unix", ".font-unix", ".XIM-unix", ".Test-unix", "node-compile-cache"],
     "keep_containers": [],
+    # Folders the janitor must leave alone whatever they look like, for example a deployed program.
+    "keep_paths": [],
+    # Where service units live. A folder a unit points at stays even while the service is stopped.
+    "unit_dirs": ["~/.config/systemd/user", "/etc/systemd/system"],
     "helper_image": "alpine:3.20",
     "backup_dir": "~/backups-local/janitor",
     "state_file": "~/.cache/openclaw-team/disk.json",
@@ -97,6 +102,69 @@ def size_mb(path):
         return int(r.stdout.split()[0])
     except (IndexError, ValueError):
         return 0
+
+
+# ---------------------------------------------------------------- folders in use
+
+def used_paths(cfg, proc_root="/proc"):
+    """Every path a running process, a service unit or the config points at, as (real path, who).
+
+    On 2026-12-04 the janitor removed the checkout a service had been started from. Clean, pushed and untouched for
+    49 hours is what a finished task leaves behind, and it is also what a deployed program looks like. The service
+    kept running from memory, and its next restart would have failed with its program gone.
+    """
+    found = [(str(expand(p)), "disk.keep_paths in the team config") for p in cfg.get("keep_paths", [])]
+    try:
+        pids = [name for name in os.listdir(proc_root) if name.isdigit()]
+    except OSError:
+        pids = []
+    for pid in pids:
+        base = os.path.join(proc_root, pid)
+        who = f"running process {pid}"
+        for link in ("cwd", "exe"):
+            try:
+                found.append((os.readlink(os.path.join(base, link)), who))
+            except OSError:
+                pass  # gone already, or another user's
+        try:
+            with open(os.path.join(base, "cmdline"), "rb") as fh:
+                args = fh.read(65536).split(b"\0")
+        except OSError:
+            continue
+        found.extend((a.decode("utf-8", "replace"), who) for a in args if a.startswith(b"/"))
+    home = str(Path.home())
+    for unit_dir in cfg.get("unit_dirs", []):
+        try:
+            units = [u for u in sorted(expand(unit_dir).iterdir()) if u.suffix in (".service", ".timer", ".path", ".socket")]
+        except OSError:
+            continue
+        for unit in units:
+            try:
+                text = unit.read_text(errors="replace")
+            except OSError:
+                continue
+            for line in text.splitlines():
+                if line.lstrip().startswith(("#", ";")) or "=" not in line:
+                    continue
+                for word in line.split("=", 1)[1].replace("%h", home).split():
+                    word = word.lstrip("-@+!:").strip("'\"")
+                    if word.startswith("/"):
+                        found.append((word, f"the service unit {unit.name}"))
+    out = []
+    for path, who in found:
+        # the kernel marks the link of a removed folder; a path that no longer exists is kept as written
+        path = path[:-len(" (deleted)")] if path.endswith(" (deleted)") else path
+        out.append((os.path.realpath(path), who))
+    return out
+
+
+def in_use(path, used):
+    """Who still needs `path` ("" when nobody does): something in `used` is this folder or lies inside it."""
+    root = os.path.realpath(str(path))
+    for used_path, who in used:
+        if used_path == root or used_path.startswith(root + os.sep):
+            return who
+    return ""
 
 
 # ---------------------------------------------------------------- git copies
@@ -208,11 +276,12 @@ def clean_copy(copy, action, cfg, now, log, dry):
         drop_node_modules(path)
 
 
-def clean_worktrees(cfg, now, log, dry=False):
+def clean_worktrees(cfg, now, log, dry=False, used=None):
     done = 0
+    used = used_paths(cfg) if used is None else used
     for repo in repos_under(cfg["repo_roots"]):
         for wt in worktrees(repo):
-            if wt["locked"]:
+            if wt["locked"] or in_use(wt["path"], used):
                 continue
             if not wt["path"].exists():
                 if not dry:
@@ -285,10 +354,13 @@ def root_profile_script(folder, minutes, dry):
             + ("" if dry else f"{match} -exec rm -rf {{}} +; ") + "echo $n")
 
 
-def clean_tmp(cfg, now, log, dry=False):
+def clean_tmp(cfg, now, log, dry=False, used=None):
     done = 0
+    used = used_paths(cfg) if used is None else used
     for tmp_dir in cfg["tmp_dirs"]:
         for path, kind in stale_tmp_entries(tmp_dir, now, cfg):
+            if kind != "profile" and in_use(path, used):
+                continue
             if kind == "git":
                 state = git_state(path)
                 if state is None:

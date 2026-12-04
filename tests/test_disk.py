@@ -52,6 +52,15 @@ class Rules(unittest.TestCase):
         self.assertEqual(disk.classify_copy(5, 0, 0, 48), "keep", "maybe a task still uses it")
         self.assertEqual(disk.classify_copy(None, 0, 0, 48), "keep")
 
+    def test_a_folder_in_use_is_told_from_its_neighbours(self):
+        used = [("/srv/app/server", "running process 7"), ("/home/u/other", "the service unit x.service")]
+        self.assertEqual(disk.in_use("/srv/app", used), "running process 7", "something inside it is in use")
+        self.assertEqual(disk.in_use("/srv/app/server", used), "running process 7")
+        self.assertEqual(disk.in_use("/home/u/other", used), "the service unit x.service")
+        self.assertEqual(disk.in_use("/srv/ap", used), "", "a name that only starts the same is another folder")
+        self.assertEqual(disk.in_use("/srv/app/server/deep", used), "", "a folder below the one in use is not in use")
+        self.assertEqual(disk.in_use("/srv/app", []), "")
+
     def test_only_containers_a_task_left_behind_are_removed(self):
         self.assertTrue(disk.leftover_container(container("ci-fast-pg"), NOW, 48), "a test database left running for 3 days")
         self.assertTrue(disk.leftover_container(container("qa-tests", "exited", image="node:22-bookworm-slim", hours=300, finished_hours=290), NOW, 48))
@@ -143,8 +152,26 @@ class OnDisk(unittest.TestCase):
         self.tmp.mkdir()
         self.cfg = disk.config({"disk": {}})
         self.cfg.update(repo_roots=[str(self.root / "projects")], tmp_dirs=[str(self.tmp)], root_tmp_dirs=[],
-                        backup_dir=str(self.root / "backup"), state_file=str(self.root / "state" / "disk.json"), tmp_min_mb=0)
+                        backup_dir=str(self.root / "backup"), state_file=str(self.root / "state" / "disk.json"), tmp_min_mb=0,
+                        unit_dirs=[str(self.root / "units")])
         self.log = []
+
+    def proc(self, pid, cwd=None, cmdline=()):
+        """A made-up /proc with one process in it."""
+        base = self.root / "proc" / str(pid)
+        base.mkdir(parents=True)
+        if cwd:
+            os.symlink(cwd, base / "cwd")
+        (base / "cmdline").write_bytes(b"".join(a.encode() + b"\0" for a in cmdline))
+        return str(self.root / "proc")
+
+    def served(self):
+        """A clean, pushed worktree untouched for 3 days: what a deployed program looks like."""
+        app = self.repo()
+        path = self.worktree(app, "served", "served-branch")
+        sh("git", "-C", str(path), "push", "-q", "origin", "served-branch")
+        age(path, 72)
+        return path
 
     def repo(self):
         """projects/app pushed to a bare remote."""
@@ -167,6 +194,58 @@ class OnDisk(unittest.TestCase):
         nm.mkdir(parents=True)
         (nm / "index.js").write_text("x" * 1000)
         return path
+
+    def test_the_folder_a_running_service_was_started_from_stays(self):
+        # 2026-12-04: the janitor removed the checkout a service ran from ("clean, pushed, idle 49 h").
+        # The service kept running from memory and its next restart would have failed.
+        path = self.served()
+        used = disk.used_paths(self.cfg, proc_root=self.proc(4242, cwd=str(path), cmdline=["/usr/bin/node", str(path / "server.mjs")]))
+        self.assertEqual(disk.in_use(path, used), "running process 4242")
+        self.assertEqual(disk.clean_worktrees(self.cfg, NOW, self.log.append, used=used), 0, self.log)
+        self.assertTrue((path / "node_modules").exists(), "not even node_modules goes: the service needs it")
+        # the same folder with nothing running from it is an ordinary leftover
+        self.assertEqual(disk.clean_worktrees(self.cfg, NOW, self.log.append, used=[]), 1)
+        self.assertFalse(path.exists())
+
+    def test_a_program_named_only_on_the_command_line_counts(self):
+        path = self.served()
+        used = disk.used_paths(self.cfg, proc_root=self.proc(7, cwd="/", cmdline=["/usr/bin/node", str(path / "server.mjs")]))
+        self.assertEqual(disk.clean_worktrees(self.cfg, NOW, self.log.append, used=used), 0, self.log)
+        self.assertTrue(path.exists())
+
+    def test_the_folder_a_stopped_service_points_at_stays(self):
+        path = self.served()
+        units = self.root / "units"
+        units.mkdir()
+        (units / "app.service").write_text(f"[Service]\n# old: WorkingDirectory=/nowhere\nWorkingDirectory={path}\nExecStart=-/usr/bin/node {path}/server.mjs\n")
+        used = disk.used_paths(self.cfg, proc_root=str(self.root / "no-proc"))
+        self.assertEqual(disk.in_use(path, used), "the service unit app.service")
+        self.assertEqual(disk.in_use("/nowhere", used), "", "a commented line is not read")
+        self.assertEqual(disk.clean_worktrees(self.cfg, NOW, self.log.append, used=used), 0, self.log)
+        self.assertTrue(path.exists())
+
+    def test_a_folder_that_is_already_gone_still_counts_while_its_process_runs(self):
+        gone = self.root / "gone"
+        used = disk.used_paths(self.cfg, proc_root=self.proc(9, cwd=str(gone) + " (deleted)"))
+        self.assertEqual(disk.in_use(gone, used), "running process 9")
+
+    def test_keep_paths_in_the_config_are_left_alone(self):
+        path = self.served()
+        self.cfg["keep_paths"] = [str(path)]
+        used = disk.used_paths(self.cfg, proc_root=str(self.root / "no-proc"))
+        self.assertEqual(disk.clean_worktrees(self.cfg, NOW, self.log.append, used=used), 0, self.log)
+        self.assertTrue(path.exists())
+
+    def test_a_tmp_copy_in_use_stays(self):
+        copy = self.tmp / "build-copy"
+        copy.mkdir()
+        (copy / "f").write_text("x" * 100)
+        age(copy, 100)
+        used = disk.used_paths(self.cfg, proc_root=self.proc(11, cwd=str(copy)))
+        self.assertEqual(disk.clean_tmp(self.cfg, NOW, self.log.append, used=used), 0, self.log)
+        self.assertTrue(copy.exists())
+        self.assertEqual(disk.clean_tmp(self.cfg, NOW, self.log.append, used=[]), 1)
+        self.assertFalse(copy.exists())
 
     def test_idle_worktrees_go_and_work_is_never_lost(self):
         app = self.repo()
